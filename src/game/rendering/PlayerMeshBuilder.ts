@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { KitColors, PlayerProfile } from '../types.ts';
 import { createFaceTexture, createJerseyTexture } from './Textures.ts';
 
+export type LitMaterial = THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+
 export interface PlayerRig {
   root: THREE.Group;
   bodyPivot: THREE.Group;
@@ -17,7 +19,7 @@ export interface PlayerRig {
   rightHip: THREE.Group;
   rightKnee: THREE.Group;
   shadow: THREE.Mesh;
-  jerseyMat: THREE.MeshStandardMaterial;
+  jerseyMat: LitMaterial;
   dispose: () => void;
 }
 
@@ -41,38 +43,55 @@ interface SharedPlayerGeometries {
   shadow: THREE.PlaneGeometry;
 }
 
-let sharedGeo: SharedPlayerGeometries | null = null;
+let sharedGeoHigh: SharedPlayerGeometries | null = null;
+let sharedGeoLow: SharedPlayerGeometries | null = null;
 
-function getSharedGeo(): SharedPlayerGeometries {
-  if (sharedGeo) return sharedGeo;
-  sharedGeo = {
-    torso: new THREE.CylinderGeometry(0.21, 0.165, 0.50, 10),
-    pelvis: new THREE.CylinderGeometry(0.165, 0.175, 0.18, 10),
-    neck: new THREE.CylinderGeometry(0.06, 0.068, 0.09, 8),
-    head: new THREE.SphereGeometry(0.125, 12, 10),
-    hairCap: new THREE.SphereGeometry(0.13, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
+function getSharedGeo(lowPoly: boolean): SharedPlayerGeometries {
+  if (lowPoly && sharedGeoLow) return sharedGeoLow;
+  if (!lowPoly && sharedGeoHigh) return sharedGeoHigh;
+
+  const r = lowPoly ? 6 : 8;
+  const rt = lowPoly ? 7 : 10;
+  const geo: SharedPlayerGeometries = {
+    torso: new THREE.CylinderGeometry(0.21, 0.165, 0.50, rt),
+    pelvis: new THREE.CylinderGeometry(0.165, 0.175, 0.18, rt),
+    neck: new THREE.CylinderGeometry(0.06, 0.068, 0.09, r),
+    head: new THREE.SphereGeometry(0.125, lowPoly ? 8 : 12, lowPoly ? 6 : 10),
+    hairCap: new THREE.SphereGeometry(0.13, lowPoly ? 8 : 10, lowPoly ? 6 : 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
     hairTop: new THREE.BoxGeometry(0.15, 0.075, 0.19),
-    hairAfro: new THREE.SphereGeometry(0.165, 10, 8),
-    sleeve: new THREE.CylinderGeometry(0.062, 0.056, 0.19, 8),
-    upperArm: new THREE.CylinderGeometry(0.05, 0.044, 0.12, 8),
-    forearm: new THREE.CylinderGeometry(0.043, 0.036, 0.25, 8),
+    hairAfro: new THREE.SphereGeometry(0.165, lowPoly ? 8 : 10, lowPoly ? 6 : 8),
+    sleeve: new THREE.CylinderGeometry(0.062, 0.056, 0.19, r),
+    upperArm: new THREE.CylinderGeometry(0.05, 0.044, 0.12, r),
+    forearm: new THREE.CylinderGeometry(0.043, 0.036, 0.25, r),
     hand: new THREE.BoxGeometry(0.055, 0.075, 0.04),
     glove: new THREE.BoxGeometry(0.085, 0.11, 0.065),
-    shortLeg: new THREE.CylinderGeometry(0.088, 0.076, 0.27, 8),
-    thighSkin: new THREE.CylinderGeometry(0.071, 0.06, 0.14, 8),
-    sock: new THREE.CylinderGeometry(0.058, 0.044, 0.36, 8),
+    shortLeg: new THREE.CylinderGeometry(0.088, 0.076, 0.27, r),
+    thighSkin: new THREE.CylinderGeometry(0.071, 0.06, 0.14, r),
+    sock: new THREE.CylinderGeometry(0.058, 0.044, 0.36, r),
     boot: new THREE.BoxGeometry(0.095, 0.07, 0.22),
     shadow: new THREE.PlaneGeometry(1.15, 1.15),
   };
-  return sharedGeo;
+
+  if (lowPoly) sharedGeoLow = geo;
+  else sharedGeoHigh = geo;
+  return geo;
 }
 
-const matCache = new Map<string, THREE.MeshStandardMaterial>();
-function cachedMat(key: string, params: THREE.MeshStandardMaterialParameters): THREE.MeshStandardMaterial {
-  let m = matCache.get(key);
+const matCache = new Map<string, LitMaterial>();
+function cachedMat(
+  key: string,
+  color: string,
+  roughness: number,
+  metalness: number,
+  lowCostShading: boolean,
+): LitMaterial {
+  const fullKey = `${lowCostShading ? 'lam' : 'std'}_${key}`;
+  let m = matCache.get(fullKey);
   if (!m) {
-    m = new THREE.MeshStandardMaterial(params);
-    matCache.set(key, m);
+    m = lowCostShading
+      ? new THREE.MeshLambertMaterial({ color })
+      : new THREE.MeshStandardMaterial({ color, roughness, metalness });
+    matCache.set(fullKey, m);
   }
   return m;
 }
@@ -86,8 +105,10 @@ export function buildPlayerRig(
   kit: KitColors,
   shadowTex: THREE.CanvasTexture,
   castShadow: boolean,
+  lowCostShading = false,
+  lowMem = false,
 ): PlayerRig {
-  const g = getSharedGeo();
+  const g = getSharedGeo(lowCostShading);
   const isGK = profile.role === 'GK';
   const heightScale = profile.height / 1.80;
 
@@ -110,58 +131,29 @@ export function buildPlayerRig(
   bodyPivot.scale.setScalar(heightScale);
   root.add(bodyPivot);
 
-  const skinMat = cachedMat(`skin_${profile.skinTone}`, {
-    color: profile.skinTone,
-    roughness: 0.72,
-    metalness: 0.0,
-  });
-  const hairMat = cachedMat(`hair_${profile.hairColor}`, {
-    color: profile.hairColor,
-    roughness: 0.85,
-    metalness: 0.02,
-  });
+  const skinMat = cachedMat(`skin_${profile.skinTone}`, profile.skinTone, 0.72, 0.0, lowCostShading);
+  const hairMat = cachedMat(`hair_${profile.hairColor}`, profile.hairColor, 0.85, 0.02, lowCostShading);
   const sleeveColor = isGK ? kit.gkPrimary : kit.primary;
-  const sleeveMat = cachedMat(`sleeve_${sleeveColor}`, {
-    color: sleeveColor,
-    roughness: 0.78,
-    metalness: 0.0,
-  });
-  const shortsMat = cachedMat(`shorts_${isGK ? kit.gkSecondary : kit.shorts}`, {
-    color: isGK ? kit.gkSecondary : kit.shorts,
-    roughness: 0.8,
-    metalness: 0.0,
-  });
-  const socksMat = cachedMat(`socks_${isGK ? kit.gkPrimary : kit.socks}`, {
-    color: isGK ? kit.gkPrimary : kit.socks,
-    roughness: 0.82,
-    metalness: 0.0,
-  });
+  const sleeveMat = cachedMat(`sleeve_${sleeveColor}`, sleeveColor, 0.78, 0.0, lowCostShading);
+  const shortsColor = isGK ? kit.gkSecondary : kit.shorts;
+  const shortsMat = cachedMat(`shorts_${shortsColor}`, shortsColor, 0.8, 0.0, lowCostShading);
+  const socksColor = isGK ? kit.gkPrimary : kit.socks;
+  const socksMat = cachedMat(`socks_${socksColor}`, socksColor, 0.82, 0.0, lowCostShading);
+
   const bootColors = ['#111827', '#f8fafc', '#ef4444', '#b8f22d', '#38bdf8', '#f59e0b'];
   const bootColor = bootColors[profile.number % bootColors.length];
-  const bootMat = cachedMat(`boot_${bootColor}`, {
-    color: bootColor,
-    roughness: 0.35, // glossy synthetic leather contrast vs matte fabric
-    metalness: 0.12,
-  });
-  const gloveMat = cachedMat('gk_glove', {
-    color: '#f8fafc',
-    roughness: 0.45,
-    metalness: 0.05,
-  });
+  const bootMat = cachedMat(`boot_${bootColor}`, bootColor, 0.35, 0.12, lowCostShading);
+  const gloveMat = cachedMat('gk_glove', '#f8fafc', 0.45, 0.05, lowCostShading);
 
-  const jerseyTex = createJerseyTexture(kit, profile.number, isGK);
-  const jerseyMat = new THREE.MeshStandardMaterial({
-    map: jerseyTex,
-    roughness: 0.76,
-    metalness: 0.0,
-  });
+  const jerseyTex = createJerseyTexture(kit, profile.number, isGK, lowMem);
+  const jerseyMat: LitMaterial = lowCostShading
+    ? new THREE.MeshLambertMaterial({ map: jerseyTex })
+    : new THREE.MeshStandardMaterial({ map: jerseyTex, roughness: 0.76, metalness: 0.0 });
 
-  const faceTex = createFaceTexture(profile.skinTone, profile.hairColor);
-  const headMat = new THREE.MeshStandardMaterial({
-    map: faceTex,
-    roughness: 0.68,
-    metalness: 0.0,
-  });
+  const faceTex = createFaceTexture(profile.skinTone, profile.hairColor, lowMem);
+  const headMat: LitMaterial = lowCostShading
+    ? new THREE.MeshLambertMaterial({ map: faceTex })
+    : new THREE.MeshStandardMaterial({ map: faceTex, roughness: 0.68, metalness: 0.0 });
 
   const setShadow = (m: THREE.Mesh) => {
     m.castShadow = castShadow;
@@ -185,7 +177,7 @@ export function buildPlayerRig(
 
   const torsoMesh = new THREE.Mesh(g.torso, jerseyMat);
   torsoMesh.position.y = 0.25;
-  torsoMesh.rotation.y = Math.PI * 0.5; // align chest crest to +Z, number to -Z
+  torsoMesh.rotation.y = Math.PI * 0.5;
   torsoMesh.scale.set(1.06, 1, 0.78);
   setShadow(torsoMesh);
   torso.add(torsoMesh);
@@ -200,7 +192,7 @@ export function buildPlayerRig(
   torso.add(head);
 
   const headMesh = new THREE.Mesh(g.head, headMat);
-  headMesh.rotation.y = -Math.PI / 2; // align face texture center to +Z
+  headMesh.rotation.y = -Math.PI / 2;
   headMesh.scale.set(0.92, 1.05, 0.96);
   setShadow(headMesh);
   head.add(headMesh);
@@ -287,7 +279,7 @@ export function buildPlayerRig(
     knee.add(sock);
 
     const boot = new THREE.Mesh(g.boot, bootMat);
-    boot.position.set(0, -0.405, 0.055); // sole rests at y = 0 in standing pose
+    boot.position.set(0, -0.405, 0.055);
     setShadow(boot);
     knee.add(boot);
 

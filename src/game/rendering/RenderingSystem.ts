@@ -4,7 +4,14 @@ import { MatchEngine } from '../core/MatchEngine.ts';
 import { CameraMode, GraphicsPreset, WeatherType } from '../types.ts';
 import { AnimationController } from './AnimationController.ts';
 import { CameraManager } from './CameraManager.ts';
-import { PerformanceManager } from './PerformanceManager.ts';
+import { IRenderSystem } from './IRenderSystem.ts';
+import {
+  GpuProbeResult,
+  PerformanceManager,
+  RenderBackend,
+  formatBackendLabel,
+  probeGpuFromContext,
+} from './PerformanceManager.ts';
 import { PlayerRig, buildPlayerRig } from './PlayerMeshBuilder.ts';
 import { StadiumHandles, buildStadium } from './StadiumBuilder.ts';
 import { createContactShadowTexture, createFootballTextures, createSkyTexture } from './Textures.ts';
@@ -13,26 +20,144 @@ import { createContactShadowTexture, createFootballTextures, createSkyTexture } 
 const _spinAxis = new THREE.Vector3();
 const _deltaQuat = new THREE.Quaternion();
 
-export class RenderingSystem {
+interface ContextCandidate {
+  id: 'webgl2' | 'webgl' | 'experimental-webgl';
+  backend: RenderBackend;
+  attrs: WebGLContextAttributes;
+}
+
+interface AcquiredRenderer {
+  renderer: THREE.WebGLRenderer;
+  probe: GpuProbeResult;
+  antialias: boolean;
+}
+
+function acquireWebGLRenderer(initialGraphics: GraphicsPreset): AcquiredRenderer {
+  const nav = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }) : null;
+  const cores = nav?.hardwareConcurrency || 4;
+  const devMem = typeof nav?.deviceMemory === 'number' && nav.deviceMemory > 0 ? nav.deviceMemory : 4;
+  // Hardware-capability check (never UA sniffing): skip MSAA first on 4-core / <=2GB devices (e.g. Mi TV Stick)
+  const preferNoAA = initialGraphics === 'low' || cores <= 4 || devMem <= 2;
+
+  const candidates: ContextCandidate[] = [];
+  if (!preferNoAA) {
+    candidates.push({
+      id: 'webgl2',
+      backend: 'webgl2',
+      attrs: { antialias: true, alpha: false, depth: true, stencil: false, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false },
+    });
+  }
+  candidates.push(
+    {
+      id: 'webgl2',
+      backend: 'webgl2',
+      attrs: { antialias: false, alpha: false, depth: true, stencil: false, powerPreference: 'low-power', failIfMajorPerformanceCaveat: false },
+    },
+    {
+      id: 'webgl2',
+      backend: 'webgl2',
+      attrs: { antialias: false, failIfMajorPerformanceCaveat: false },
+    },
+    {
+      id: 'webgl2',
+      backend: 'webgl2',
+      attrs: {},
+    },
+    {
+      id: 'webgl',
+      backend: 'webgl1',
+      attrs: { antialias: false, alpha: false, depth: true, stencil: false, powerPreference: 'low-power', failIfMajorPerformanceCaveat: false },
+    },
+    {
+      id: 'webgl',
+      backend: 'webgl1',
+      attrs: { antialias: false, failIfMajorPerformanceCaveat: false },
+    },
+    {
+      id: 'webgl',
+      backend: 'webgl1',
+      attrs: {},
+    },
+    {
+      id: 'experimental-webgl',
+      backend: 'webgl1',
+      attrs: { antialias: false, failIfMajorPerformanceCaveat: false },
+    },
+  );
+
+  const errors: string[] = [];
+
+  for (const cand of candidates) {
+    // Use a fresh canvas per attempt because Chromium sticky-locks a canvas to its first context ID
+    const canvas = document.createElement('canvas');
+    let rawGl: RenderingContext | null = null;
+    try {
+      rawGl = canvas.getContext(cand.id, cand.attrs);
+    } catch (err) {
+      errors.push(`${cand.id}: ${err instanceof Error ? err.message : String(err)}`);
+      continue;
+    }
+
+    if (!rawGl) continue;
+    const gl = rawGl as WebGLRenderingContext | WebGL2RenderingContext;
+    if (typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+      errors.push(`${cand.id}: context immediately lost`);
+      continue;
+    }
+
+    // Probe directly on the live context without allocating/losing a throwaway probe context
+    const probe = probeGpuFromContext(gl, cand.backend);
+    const useMediump = probe.isWebGL1 || !probe.supportsHighpFrag || probe.isLowEndTv;
+    const antialias = Boolean(cand.attrs.antialias) && !probe.isSoftwareGl && !probe.isLowEndTv;
+
+    try {
+      const params: THREE.WebGLRendererParameters = {
+        canvas,
+        context: gl,
+        antialias,
+        alpha: false,
+        depth: true,
+        stencil: false,
+        precision: useMediump ? 'mediump' : 'highp',
+        powerPreference: cand.attrs.powerPreference ?? 'default',
+        failIfMajorPerformanceCaveat: false,
+      };
+      const renderer =
+        cand.backend === 'webgl1'
+          ? new THREE.WebGL1Renderer(params)
+          : new THREE.WebGLRenderer(params);
+
+      return { renderer, probe, antialias };
+    } catch (err) {
+      errors.push(`${cand.id} init: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const summary = errors.length > 0 ? errors.slice(0, 3).join(' | ') : 'webgl2/webgl contexts returned null';
+  throw new Error(`WebGL unavailable (${summary})`);
+}
+
+export class RenderingSystem implements IRenderSystem {
   private readonly container: HTMLElement;
   public readonly renderer: THREE.WebGLRenderer;
   public readonly scene: THREE.Scene;
   public readonly camera: THREE.PerspectiveCamera;
   public readonly perf: PerformanceManager;
+  public readonly backendLabel: string;
   public readonly camMgr = new CameraManager();
   public readonly animCtrl = new AnimationController();
 
   private readonly keyLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
-  private readonly envRT: THREE.WebGLRenderTarget;
+  private readonly envRT: THREE.WebGLRenderTarget | null = null;
   private readonly skyMesh: THREE.Mesh;
   private skyTex: THREE.CanvasTexture | null = null;
   private readonly shadowTex: THREE.CanvasTexture;
 
   private readonly ballMesh: THREE.Mesh;
   private readonly ballShadow: THREE.Mesh;
-  private readonly ballTextures: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture };
+  private readonly ballTextures: { map: THREE.CanvasTexture; bumpMap: THREE.CanvasTexture | null };
 
   // Diegetic 3D on-pitch indicators (zero clutter)
   private readonly p1Ring: THREE.Mesh;
@@ -48,27 +173,36 @@ export class RenderingSystem {
 
   private stadium: StadiumHandles | null = null;
   private playerRigs = new Map<string, PlayerRig>();
+  private lastEngine: MatchEngine | null = null;
+  private activeLowCostShading: boolean;
   private currentWeather: WeatherType = 'night';
   private contextLost = false;
   private disposed = false;
 
   constructor(container: HTMLElement, initialGraphics: GraphicsPreset) {
     this.container = container;
-    this.perf = new PerformanceManager(initialGraphics);
-    const isSoftwareGl = this.perf.probe.isSoftwareGl;
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: !isSoftwareGl,
-      powerPreference: 'high-performance',
-    });
+    const acquired = acquireWebGLRenderer(initialGraphics);
+    this.renderer = acquired.renderer;
+    this.perf = new PerformanceManager(initialGraphics, acquired.probe);
+    this.backendLabel = formatBackendLabel(acquired.probe);
+    this.activeLowCostShading = this.perf.useLowCostShading();
+
+    const isSoftwareGl = this.perf.probe.isSoftwareGl;
+    const isWebGL1 = this.perf.probe.isWebGL1;
+    const profile = this.perf.getProfile();
+
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
-    this.renderer.setPixelRatio(this.perf.getEffectivePixelRatio());
-    const profile = this.perf.getProfile();
-    this.renderer.shadowMap.enabled = !isSoftwareGl && profile.shadowsEnabled;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    const allowShadows = !isSoftwareGl && !isWebGL1 && profile.shadowsEnabled;
+    this.renderer.shadowMap.enabled = allowShadows;
+    this.renderer.shadowMap.type = profile.tier === 'low' ? THREE.BasicShadowMap : THREE.PCFSoftShadowMap;
+
+    const initW = container.clientWidth || window.innerWidth || 1280;
+    const initH = Math.max(1, container.clientHeight || window.innerHeight || 720);
+    this.renderer.setPixelRatio(this.perf.getEffectivePixelRatio(initW, initH));
+    this.renderer.setSize(initW, initH, false);
 
     container.innerHTML = '';
     container.appendChild(this.renderer.domElement);
@@ -83,21 +217,25 @@ export class RenderingSystem {
     this.scene.background = new THREE.Color('#0c1628');
     this.scene.fog = new THREE.Fog('#172740', 115, 290);
 
-    // Procedural RoomEnvironment reflections (consistent across GPU & software GL)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRT.texture;
-    pmrem.dispose();
+    // Procedural RoomEnvironment reflections (skipped on WebGL1 / constrained TV GPUs; guarded against missing float RT support)
+    if (!isWebGL1 && !this.perf.probe.isLowEndTv) {
+      let pmrem: THREE.PMREMGenerator | null = null;
+      try {
+        pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+        this.scene.environment = this.envRT.texture;
+      } catch {
+        this.envRT = null;
+        this.scene.environment = null;
+      } finally {
+        pmrem?.dispose();
+      }
+    }
 
-    this.camera = new THREE.PerspectiveCamera(
-      36,
-      (container.clientWidth || 1280) / Math.max(1, container.clientHeight || 720),
-      0.5,
-      520,
-    );
+    this.camera = new THREE.PerspectiveCamera(36, initW / initH, 0.5, 520);
 
     // Sky dome
-    const skyGeo = new THREE.SphereGeometry(310, 20, 14);
+    const skyGeo = new THREE.SphereGeometry(310, this.activeLowCostShading ? 12 : 20, this.activeLowCostShading ? 8 : 14);
     const skyMat = new THREE.MeshBasicMaterial({ side: THREE.BackSide, depthWrite: false, fog: false });
     this.skyMesh = new THREE.Mesh(skyGeo, skyMat);
     this.scene.add(this.skyMesh);
@@ -108,7 +246,7 @@ export class RenderingSystem {
 
     this.keyLight = new THREE.DirectionalLight('#fff2d6', 2.0);
     this.keyLight.position.set(38, 62, 42);
-    this.keyLight.castShadow = !isSoftwareGl && profile.shadowsEnabled;
+    this.keyLight.castShadow = allowShadows;
     this.keyLight.shadow.mapSize.set(profile.shadowMapSize, profile.shadowMapSize);
     this.keyLight.shadow.camera.near = 10;
     this.keyLight.shadow.camera.far = 185;
@@ -129,17 +267,20 @@ export class RenderingSystem {
     this.shadowTex = createContactShadowTexture();
 
     // Football mesh (single authoritative ball object — never duplicated!)
-    this.ballTextures = createFootballTextures();
-    const ballGeo = new THREE.SphereGeometry(0.11, 18, 14);
-    const ballMat = new THREE.MeshStandardMaterial({
-      map: this.ballTextures.map,
-      bumpMap: this.ballTextures.bumpMap,
-      bumpScale: 0.008,
-      roughness: 0.36,
-      metalness: 0.05,
-    });
+    const lowMem = this.perf.useLowMemoryTextures();
+    this.ballTextures = createFootballTextures(lowMem, !this.activeLowCostShading);
+    const ballGeo = new THREE.SphereGeometry(0.11, this.activeLowCostShading ? 12 : 18, this.activeLowCostShading ? 10 : 14);
+    const ballMat = this.activeLowCostShading
+      ? new THREE.MeshLambertMaterial({ map: this.ballTextures.map })
+      : new THREE.MeshStandardMaterial({
+          map: this.ballTextures.map,
+          bumpMap: this.ballTextures.bumpMap ?? undefined,
+          bumpScale: 0.008,
+          roughness: 0.36,
+          metalness: 0.05,
+        });
     this.ballMesh = new THREE.Mesh(ballGeo, ballMat);
-    this.ballMesh.castShadow = !isSoftwareGl && profile.shadowsEnabled;
+    this.ballMesh.castShadow = allowShadows;
     this.scene.add(this.ballMesh);
 
     this.ballShadow = new THREE.Mesh(
@@ -151,8 +292,9 @@ export class RenderingSystem {
     this.scene.add(this.ballShadow);
 
     // On-pitch active player & aiming rings
+    const ringSegs = this.activeLowCostShading ? 16 : 28;
     this.p1Ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.80, 28),
+      new THREE.RingGeometry(0.62, 0.80, ringSegs),
       new THREE.MeshBasicMaterial({ color: '#b8f22d', side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthWrite: false }),
     );
     this.p1Ring.rotation.x = -Math.PI / 2;
@@ -160,7 +302,7 @@ export class RenderingSystem {
     this.scene.add(this.p1Ring);
 
     this.p1PowerArc = new THREE.Mesh(
-      new THREE.RingGeometry(0.86, 1.08, 24),
+      new THREE.RingGeometry(0.86, 1.08, ringSegs),
       new THREE.MeshBasicMaterial({ color: '#f97316', side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }),
     );
     this.p1PowerArc.rotation.x = -Math.PI / 2;
@@ -169,7 +311,7 @@ export class RenderingSystem {
     this.scene.add(this.p1PowerArc);
 
     this.p2Ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.80, 28),
+      new THREE.RingGeometry(0.62, 0.80, ringSegs),
       new THREE.MeshBasicMaterial({ color: '#38bdf8', side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }),
     );
     this.p2Ring.rotation.x = -Math.PI / 2;
@@ -178,7 +320,7 @@ export class RenderingSystem {
     this.scene.add(this.p2Ring);
 
     this.passTargetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.52, 0.64, 20),
+      new THREE.RingGeometry(0.52, 0.64, ringSegs),
       new THREE.MeshBasicMaterial({ color: '#f8fafc', side: THREE.DoubleSide, transparent: true, opacity: 0.52, depthWrite: false }),
     );
     this.passTargetRing.rotation.x = -Math.PI / 2;
@@ -223,6 +365,23 @@ export class RenderingSystem {
     this.scene.add(this.rainLines);
   }
 
+  private getMaxAnisotropy(): number {
+    try {
+      return this.renderer.capabilities.getMaxAnisotropy() || 1;
+    } catch {
+      return 1;
+    }
+  }
+
+  private updateResolution(): void {
+    const w = this.container.clientWidth || window.innerWidth || 1280;
+    const h = Math.max(1, this.container.clientHeight || window.innerHeight || 720);
+    this.renderer.setPixelRatio(this.perf.getEffectivePixelRatio(w, h));
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+  }
+
   private initRainPool(): void {
     for (let i = 0; i < this.maxRain; i++) {
       const x = (Math.random() - 0.5) * 90;
@@ -249,13 +408,21 @@ export class RenderingSystem {
 
   private handleContextRestored = () => {
     this.contextLost = false;
+    if (this.lastEngine && !this.disposed) {
+      try {
+        this.loadMatch(this.lastEngine);
+      } catch {
+        // Ignore if driver is still recovering
+      }
+    }
   };
 
   public applyGraphicsPreset(preset: GraphicsPreset): void {
     const profile = this.perf.setPreset(preset);
     const isSoftwareGl = this.perf.probe.isSoftwareGl;
-    this.renderer.setPixelRatio(this.perf.getEffectivePixelRatio());
-    const allowShadows = !isSoftwareGl && profile.shadowsEnabled;
+    const isWebGL1 = this.perf.probe.isWebGL1;
+    this.updateResolution();
+    const allowShadows = !isSoftwareGl && !isWebGL1 && profile.shadowsEnabled;
     this.renderer.shadowMap.enabled = allowShadows;
     this.keyLight.castShadow = allowShadows;
     if (allowShadows && this.keyLight.shadow.mapSize.width !== profile.shadowMapSize) {
@@ -263,7 +430,12 @@ export class RenderingSystem {
       this.keyLight.shadow.map?.dispose();
       this.keyLight.shadow.map = null;
     }
-    if (this.stadium) {
+
+    const nextLowCost = this.perf.useLowCostShading();
+    if (nextLowCost !== this.activeLowCostShading && this.lastEngine) {
+      this.activeLowCostShading = nextLowCost;
+      this.loadMatch(this.lastEngine);
+    } else if (this.stadium) {
       this.stadium.pitchMat.needsUpdate = true;
     }
   }
@@ -276,6 +448,9 @@ export class RenderingSystem {
     skyMat.map = this.skyTex;
     skyMat.needsUpdate = true;
 
+    // Slightly lift hemisphere light when PMREM IBL or PBR shading is disabled on low-end GPUs
+    const hemiBoost = this.envRT === null || this.activeLowCostShading ? 1.28 : 1.0;
+
     const fog = this.scene.fog as THREE.Fog;
     if (weather === 'sunny') {
       this.scene.background = new THREE.Color('#b7d6ee');
@@ -287,7 +462,7 @@ export class RenderingSystem {
       this.keyLight.position.set(48, 72, 36);
       this.hemiLight.color.set('#b9dcff');
       this.hemiLight.groundColor.set('#365e33');
-      this.hemiLight.intensity = 0.95;
+      this.hemiLight.intensity = 0.95 * hemiBoost;
       this.rimLight.color.set('#dceeff');
       this.rimLight.intensity = 0.45;
       this.renderer.toneMappingExposure = 1.04;
@@ -302,7 +477,7 @@ export class RenderingSystem {
       this.keyLight.position.set(22, 68, 28);
       this.hemiLight.color.set('#cbd5e1');
       this.hemiLight.groundColor.set('#2c472f');
-      this.hemiLight.intensity = 1.15;
+      this.hemiLight.intensity = 1.15 * hemiBoost;
       this.rimLight.color.set('#e2e8f0');
       this.rimLight.intensity = 0.4;
       this.renderer.toneMappingExposure = 1.05;
@@ -317,13 +492,12 @@ export class RenderingSystem {
       this.keyLight.position.set(34, 58, 40);
       this.hemiLight.color.set('#94a3b8');
       this.hemiLight.groundColor.set('#1f3829');
-      this.hemiLight.intensity = 0.92;
+      this.hemiLight.intensity = 0.92 * hemiBoost;
       this.rimLight.color.set('#93c5fd');
       this.rimLight.intensity = 0.65;
       this.renderer.toneMappingExposure = 1.08;
       this.rainLines.visible = true;
     } else {
-      // Dramatic floodlit night match (EA FC hero atmosphere)
       this.scene.background = new THREE.Color('#0c1628');
       fog.color.set('#14233b');
       fog.near = 105;
@@ -333,7 +507,7 @@ export class RenderingSystem {
       this.keyLight.position.set(40, 62, 46);
       this.hemiLight.color.set('#7aa7e8');
       this.hemiLight.groundColor.set('#1e3d28');
-      this.hemiLight.intensity = 0.82;
+      this.hemiLight.intensity = 0.82 * hemiBoost;
       this.rimLight.color.set('#cfe4ff');
       this.rimLight.intensity = 0.78;
       this.renderer.toneMappingExposure = 1.12;
@@ -344,7 +518,8 @@ export class RenderingSystem {
   }
 
   public loadMatch(engine: MatchEngine): void {
-    // Dispose old stadium & player rigs
+    this.lastEngine = engine;
+
     if (this.stadium) {
       this.scene.remove(this.stadium.group);
       this.stadium.dispose();
@@ -358,8 +533,11 @@ export class RenderingSystem {
 
     const homeKit = engine.getActiveKit('home');
     const awayKit = engine.getActiveKit('away');
-    const isSoftwareGl = this.perf.probe.isSoftwareGl;
-    const allowShadows = !isSoftwareGl && this.perf.getProfile().shadowsEnabled;
+    const { isSoftwareGl, isWebGL1, isLowEndTv, supportsInstancing } = this.perf.probe;
+    const allowShadows = !isSoftwareGl && !isWebGL1 && this.perf.getProfile().shadowsEnabled;
+    const lowCostShading = this.perf.useLowCostShading();
+    const lowMem = this.perf.useLowMemoryTextures();
+    this.activeLowCostShading = lowCostShading;
 
     this.stadium = buildStadium(
       engine.pitch,
@@ -367,14 +545,15 @@ export class RenderingSystem {
       engine.config.awayTeam.name,
       homeKit.primary,
       awayKit.primary,
-      this.renderer.capabilities.getMaxAnisotropy(),
+      this.getMaxAnisotropy(),
       allowShadows,
+      { lowCostShading, lowMem, supportsInstancing },
     );
     this.scene.add(this.stadium.group);
 
     for (const p of engine.players) {
       const kit = p.team === 'home' ? homeKit : awayKit;
-      const rig = buildPlayerRig(p.profile, kit, this.shadowTex, allowShadows);
+      const rig = buildPlayerRig(p.profile, kit, this.shadowTex, allowShadows, lowCostShading, lowMem);
       rig.root.position.set(p.pos.x, p.pos.y, p.pos.z);
       rig.root.rotation.y = Math.PI / 2 - p.facing;
       this.scene.add(rig.root);
@@ -384,26 +563,26 @@ export class RenderingSystem {
     this.applyWeather(engine.config.weather);
     this.camMgr.reset();
 
-    // Pre-warm shaders once on hardware GPUs (skipped on software GL per skill rule)
-    if (!isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
+    // Pre-warm shaders only on faster hardware WebGL2 GPUs (avoids long startup stall on Mali-450/G31 & software GL)
+    if (!isSoftwareGl && !isWebGL1 && !isLowEndTv) {
+      try {
+        this.renderer.compile(this.scene, this.camera);
+      } catch {
+        // Non-fatal; shaders will compile on demand
+      }
     }
   }
 
   public resize(): void {
     if (this.disposed) return;
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = Math.max(1, this.container.clientHeight || window.innerHeight);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-    this.renderer.setSize(w, h);
+    this.updateResolution();
   }
 
   public render(engine: MatchEngine, cameraMode: CameraMode, alpha: number, dt: number, nowMs: number, p1Power: number): void {
     if (this.disposed || this.contextLost) return;
 
     if (this.perf.recordFrame(dt, nowMs)) {
-      this.renderer.setPixelRatio(this.perf.getEffectivePixelRatio());
+      this.updateResolution();
     }
     engine.qualityAIIntervalScale = this.perf.getProfile().aiIntervalScale;
 
@@ -424,7 +603,6 @@ export class RenderingSystem {
       [sx, sy, sz] = replayFrame.ballSpin;
     }
 
-    // Slight visual scale boost on wide cameras for crisp 10-foot TV readability
     const visScale = cameraMode === 'tactical' ? 1.48 : cameraMode === 'broadcast' ? 1.28 : 1.12;
     this.ballMesh.scale.setScalar(visScale);
     this.ballMesh.position.set(bx, Math.max(engine.ball.radius * visScale, by), bz);
@@ -521,7 +699,7 @@ export class RenderingSystem {
       this.aimArrow.visible = false;
     }
 
-    // 4. Follow shadow frustum loosely around ball so shadows stay crisp across the 105m pitch
+    // 4. Follow shadow frustum loosely around ball
     if (this.keyLight.castShadow) {
       const sxTarget = THREE.MathUtils.clamp(bx, -26, 26);
       const szTarget = THREE.MathUtils.clamp(bz, -14, 14);
@@ -529,7 +707,7 @@ export class RenderingSystem {
       this.keyLight.position.set(sxTarget + 36, 62, szTarget + 40);
     }
 
-    // 5. Update stadium dynamic elements (crowd, ad boards, corner flags, net ripple)
+    // 5. Update stadium dynamic elements
     this.stadium?.updateDynamic(
       engine.simTime,
       dt,
@@ -580,7 +758,7 @@ export class RenderingSystem {
 
   /**
    * Software-WebGL-safe frame pacing using WebGL2 fenceSync + 80ms breathing room.
-   * On hardware GPUs, schedules standard requestAnimationFrame.
+   * On hardware GPUs (including Mali-450/G31 WebGL1/2), schedules standard requestAnimationFrame.
    */
   public scheduleNextFrame(cb: () => void, storeId: (id: number) => void): void {
     if (this.disposed) return;
@@ -588,27 +766,29 @@ export class RenderingSystem {
       storeId(requestAnimationFrame(cb));
       return;
     }
-    const gl = this.renderer.getContext() as WebGL2RenderingContext;
-    if (gl && typeof gl.fenceSync === 'function') {
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (this.disposed) {
-          if (sync) gl.deleteSync(sync);
-          return;
-        }
-        const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
-        if (state === gl.UNSIGNALED) {
-          storeId(window.setTimeout(poll, 5));
-        } else {
-          if (sync) gl.deleteSync(sync);
-          storeId(window.setTimeout(cb, 80));
-        }
-      };
-      storeId(window.setTimeout(poll, 5));
-    } else {
-      storeId(window.setTimeout(cb, 100));
+    if (!this.perf.probe.isWebGL1) {
+      const gl = this.renderer.getContext() as WebGL2RenderingContext;
+      if (gl && typeof gl.fenceSync === 'function') {
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          if (this.disposed) {
+            if (sync) gl.deleteSync(sync);
+            return;
+          }
+          const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+          if (state === gl.UNSIGNALED) {
+            storeId(window.setTimeout(poll, 5));
+          } else {
+            if (sync) gl.deleteSync(sync);
+            storeId(window.setTimeout(cb, 80));
+          }
+        };
+        storeId(window.setTimeout(poll, 5));
+        return;
+      }
     }
+    storeId(window.setTimeout(cb, 90));
   }
 
   public dispose(): void {
@@ -618,11 +798,11 @@ export class RenderingSystem {
     this.stadium?.dispose();
     this.playerRigs.forEach((r) => r.dispose());
     this.playerRigs.clear();
-    this.envRT.dispose();
+    this.envRT?.dispose();
     this.skyTex?.dispose();
     this.shadowTex.dispose();
     this.ballTextures.map.dispose();
-    this.ballTextures.bumpMap.dispose();
+    this.ballTextures.bumpMap?.dispose();
     this.renderer.dispose();
   }
 }

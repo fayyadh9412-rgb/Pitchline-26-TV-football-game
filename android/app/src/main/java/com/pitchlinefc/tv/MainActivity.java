@@ -3,10 +3,12 @@ package com.pitchlinefc.tv;
 import android.annotation.SuppressLint;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -15,6 +17,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
 import androidx.annotation.Nullable;
+import androidx.annotation.RequiresApi;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.webkit.WebViewAssetLoader;
 
@@ -24,11 +27,13 @@ import androidx.webkit.WebViewAssetLoader;
  * and forwards Xiaomi Mi TV Stick remote key events directly into RemoteInputManager.
  */
 public class MainActivity extends AppCompatActivity {
+    private static final String ENTRY_URL = "https://appassets.androidplatform.net/assets/public/index.html";
+    private static final int MAX_RENDER_RECOVERIES = 2;
+
     private WebView webView;
     private boolean pageReady = false;
+    private int renderRecoveryCount = 0;
 
-    @SuppressLint("SetJavaScriptEnabled")
-    @SuppressWarnings("deprecation")
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -37,17 +42,29 @@ public class MainActivity extends AppCompatActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().getDecorView().setBackgroundColor(Color.parseColor("#0B0F16"));
 
+        initWebView();
+        enterImmersiveMode();
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void initWebView() {
+        pageReady = false;
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#0B0F16"));
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        // Keep LAYER_TYPE_NONE so manifest android:hardwareAccelerated="true" renders directly
+        // without allocating an extra 8-32 MB offscreen FBO on 1 GB RAM Mi TV Stick GPUs.
+        webView.setLayerType(View.LAYER_TYPE_NONE, null);
         webView.setFocusable(true);
         webView.setFocusableInTouchMode(true);
         webView.requestFocus();
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            webView.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false);
+        }
+
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setUseWideViewPort(true);
@@ -76,12 +93,30 @@ public class MainActivity extends AppCompatActivity {
                 pageReady = true;
                 enterImmersiveMode();
             }
+
+            @RequiresApi(api = Build.VERSION_CODES.O)
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (renderRecoveryCount >= MAX_RENDER_RECOVERIES) {
+                    return false;
+                }
+                renderRecoveryCount++;
+                pageReady = false;
+                if (webView == view) {
+                    View placeholder = new View(MainActivity.this);
+                    placeholder.setBackgroundColor(Color.parseColor("#0B0F16"));
+                    setContentView(placeholder);
+                    webView.destroy();
+                    webView = null;
+                    initWebView();
+                }
+                return true;
+            }
         });
         webView.setWebChromeClient(new WebChromeClient());
 
         setContentView(webView);
-        enterImmersiveMode();
-        webView.loadUrl("https://appassets.androidplatform.net/assets/public/index.html");
+        webView.loadUrl(ENTRY_URL);
     }
 
     @Override

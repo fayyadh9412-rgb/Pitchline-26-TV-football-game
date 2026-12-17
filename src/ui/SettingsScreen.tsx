@@ -238,7 +238,7 @@ adb install -r pitchline-fc-release.apk
 adb shell monkey -p com.pitchlinefc.tv -c android.intent.category.LEANBACK_LAUNCHER 1`}
             </div>
             <p className="text-slate-400">
-              Engine note: Because this project runs inside a web-native workspace, the real-time 3D engine is built with Three.js (WebGL2 PBR) packaged into a standalone Android TV WebView APK rather than Unity or Godot native binaries. On Mi TV Stick hardware, leave Graphics Quality on Auto for adaptive resolution scaling and smooth frame pacing.
+              Engine note: The real-time 3D engine runs on Three.js with automatic fallback from WebGL2 (PBR) to WebGL1 (Mali-450 compatible) and a lightweight 3D perspective Canvas renderer when an Android TV WebView disables WebGL. On Mi TV Stick hardware, leave Graphics Quality on Auto for adaptive resolution scaling and smooth frame pacing.
             </p>
           </div>
         )}

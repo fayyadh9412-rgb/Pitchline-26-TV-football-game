@@ -9,6 +9,8 @@ import {
 } from './game/modes/CareerManager.ts';
 import { LIVE_CHALLENGES, LiveChallenge } from './game/modes/Challenges.ts';
 import { recordTournamentUserResult } from './game/modes/TournamentManager.ts';
+import { Canvas3DFallback } from './game/rendering/Canvas3DFallback.ts';
+import { IRenderSystem } from './game/rendering/IRenderSystem.ts';
 import { RenderingSystem } from './game/rendering/RenderingSystem.ts';
 import { SavePayload, SaveSystem } from './game/storage/SaveSystem.ts';
 import { CLUB_TEAMS, getTeamById, kitsClash } from './game/teams.ts';
@@ -77,7 +79,7 @@ export default function App() {
 
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const uiRootRef = useRef<HTMLDivElement | null>(null);
-  const rendererRef = useRef<RenderingSystem | null>(null);
+  const rendererRef = useRef<IRenderSystem | null>(null);
   const engineRef = useRef<MatchEngine | null>(null);
   const inputRef = useRef<RemoteInputManager | null>(null);
   const audioRef = useRef<AudioManager | null>(null);
@@ -314,23 +316,39 @@ export default function App() {
     });
     input.attach();
 
-    let rs: RenderingSystem;
-    try {
-      rs = new RenderingSystem(mount, saveRef.current.settings.graphics);
-      rendererRef.current = rs;
-      setGpuInfo(rs.perf.probe.rendererString.slice(0, 42));
-    } catch (err) {
-      setWebglError(err instanceof Error ? err.message : 'WebGL initialization failed.');
-      return () => {
-        input.detach();
-        audio.dispose();
-      };
-    }
-
-    // Boot live 3D attract-mode stadium behind the main menu
     const attract = new MatchEngine(makeAttractConfig(saveRef.current.settings.preset));
     engineRef.current = attract;
-    rs.loadMatch(attract);
+
+    let rs: IRenderSystem;
+    let webglFailReason: string | undefined;
+    try {
+      const glRs = new RenderingSystem(mount, saveRef.current.settings.graphics);
+      try {
+        glRs.loadMatch(attract);
+        rs = glRs;
+      } catch (loadErr) {
+        webglFailReason = loadErr instanceof Error ? loadErr.message : 'WebGL scene setup failed.';
+        glRs.dispose();
+        throw loadErr;
+      }
+    } catch (err) {
+      if (!webglFailReason) {
+        webglFailReason = err instanceof Error ? err.message : 'WebGL initialization failed.';
+      }
+      try {
+        rs = new Canvas3DFallback(mount, saveRef.current.settings.graphics, webglFailReason);
+        rs.loadMatch(attract);
+      } catch (fallbackErr) {
+        const fbMsg = fallbackErr instanceof Error ? fallbackErr.message : 'Canvas renderer failed.';
+        setWebglError(`${webglFailReason} · Fallback: ${fbMsg}`);
+        return () => {
+          input.detach();
+          audio.dispose();
+        };
+      }
+    }
+    rendererRef.current = rs;
+    setGpuInfo(rs.backendLabel.slice(0, 48));
 
     const onResize = () => rs.resize();
     window.addEventListener('resize', onResize);
