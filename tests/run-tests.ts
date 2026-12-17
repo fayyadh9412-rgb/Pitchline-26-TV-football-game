@@ -823,6 +823,34 @@ test('16. Hold OK on defense auto-chases, steals possession, and suppresses kick
   eng.setControlled(1, defender);
   eng.ballCtrl.attachToPlayer(eng.ball, attacker, eng.players);
 
+  // While holding OK on defense (even fully held), power must stay 0 and releasing at ~2.4m must NOT slide tackle/tackle/jump
+  attacker.kickCooldown = 1.0;
+  const holdDefFull = { ...neutral, actionDown: true, actionHoldTime: 0.95 };
+  eng.advanceFrame(DT, holdDefFull, neutral);
+  assertEqual(eng.getDisplayPower(1, holdDefFull), 0, 'Display power must stay 0 while holding OK on defense');
+  assertEqual(eng.buildHUDSnapshot(60, 1, 'medium').p1Power, 0, 'HUD p1Power must stay 0 while holding OK on defense');
+  defender.pos.x = attacker.pos.x - 2.4;
+  defender.prevPos.x = defender.pos.x;
+  attacker.kickCooldown = 1.0;
+  eng.fixedStep(DT, { ...neutral, actionDown: false, longPressReleased: true, longPressPower: 1.0 }, neutral);
+  const afterReleaseAction: string = defender.action;
+  assert(
+    afterReleaseAction !== 'slide' && afterReleaseAction !== 'tackle' && afterReleaseAction !== 'jump',
+    `Releasing OK on defense must not slide tackle, tackle, or jump (got ${afterReleaseAction})`,
+  );
+
+  // Reset positions and hold OK continuously: defender chases, steals, stays at 0 power, and keeps ball on release
+  defender.pos.x = -3.8;
+  defender.pos.z = 0;
+  defender.prevPos.x = -3.8;
+  defender.prevPos.z = 0;
+  defender.tackleCooldown = 0;
+  attacker.pos.x = 0.8;
+  attacker.pos.z = 0;
+  attacker.prevPos.x = 0.8;
+  attacker.prevPos.z = 0;
+  attacker.facing = Math.PI;
+  eng.ballCtrl.attachToPlayer(eng.ball, attacker, eng.players);
   const startDist = Math.hypot(attacker.pos.x - defender.pos.x, attacker.pos.z - defender.pos.z);
   let holdTime = 0;
   let closedIn = false;
@@ -832,7 +860,10 @@ test('16. Hold OK on defense auto-chases, steals possession, and suppresses kick
     holdTime += DT;
     // Keep attacker from passing away to test pure 1v1 chase & steal
     attacker.kickCooldown = 0.5;
-    eng.fixedStep(DT, { ...neutral, actionDown: true, actionHoldTime: holdTime }, neutral);
+    const cmd = { ...neutral, actionDown: true, actionHoldTime: holdTime };
+    eng.fixedStep(DT, cmd, neutral);
+    assertEqual(eng.getDisplayPower(1, cmd), 0, `Power must remain 0 throughout defensive chase (tick ${i})`);
+    assert(String(defender.action) !== 'slide', `Defensive hold must never slide tackle (tick ${i})`);
     const d = Math.hypot(attacker.pos.x - defender.pos.x, attacker.pos.z - defender.pos.z);
     if (d < startDist - 1.5) closedIn = true;
     if (defender.hasBall && eng.ball.ownerId === defender.id) {
@@ -847,6 +878,11 @@ test('16. Hold OK on defense auto-chases, steals possession, and suppresses kick
   eng.fixedStep(DT, { ...neutral, actionDown: false, longPressReleased: true, longPressPower: 0.85 }, neutral);
   assertEqual(defender.hasBall, true, 'Defender must keep the ball after releasing OK right after stealing');
   assertEqual(eng.ball.ownerId, defender.id, 'Ball owner must remain the defender on release');
+
+  // Starting a fresh hold OK while attacking with the ball DOES charge power normally
+  const attackHold = { ...neutral, actionDown: true, actionHoldTime: 0.65 };
+  eng.advanceFrame(DT, attackHold, neutral);
+  assert(eng.getDisplayPower(1, attackHold) > 0.5, 'Fresh hold OK while attacking with the ball must charge power');
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

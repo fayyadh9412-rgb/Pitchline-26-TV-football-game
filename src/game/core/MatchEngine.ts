@@ -1004,18 +1004,8 @@ export class MatchEngine {
       }
       if (inp.slideTackleTriggered && p.tackleCooldown <= 0) {
         this.attemptTackle(p, inp.moveX || Math.cos(p.facing), inp.moveZ || Math.sin(p.facing), true);
-      } else if (inp.longPressReleased && !this.holdWonBall[idx] && p.tackleCooldown <= 0) {
-        const distBall = Math.hypot(this.ball.pos.x - p.pos.x, this.ball.pos.z - p.pos.z);
-        // Header attempt if ball is airborne nearby
-        if (this.ball.pos.y > 1.05 && distBall < 2.2) {
-          this.playerCtrl.startJump(p);
-        } else if (distBall < 3.8) {
-          const isSlide = inp.longPressPower > 0.72 && distBall > 1.5 && distBall < 3.4;
-          const dx = this.ball.pos.x - p.pos.x;
-          const dz = this.ball.pos.z - p.pos.z;
-          this.attemptTackle(p, dx, dz, isSlide);
-        }
       }
+      // Holding OK while defending strictly chases and steals above; releasing OK does nothing else.
     }
 
     this.prevActionDown[idx] = inp.actionDown;
@@ -1552,10 +1542,45 @@ export class MatchEngine {
     if (this.replayCount < REPLAY_CAPACITY) this.replayCount++;
   }
 
+  /**
+   * Returns 0..1 charge power for the HUD gauge and ground arc.
+   * Only charges when attacking with the ball or taking your own set piece — never while defending.
+   */
+  public getDisplayPower(slot: 1 | 2, input?: PlayerInputCommand): number {
+    const idx = slot === 2 ? 1 : 0;
+    const aiTakeover = slot === 1 ? this.p1AiTakeover : this.p2AiTakeover;
+    if (aiTakeover) return 0;
+
+    const inp = input ?? (slot === 1 ? this.lastInputP1 : this.lastInputP2);
+    if (!inp.actionDown || this.holdStartedDefending[idx]) return 0;
+
+    const team: TeamSide = slot === 1 ? 'home' : 'away';
+    const isOwnSetPiece =
+      this.restartTeam === team &&
+      (this.phase === 'goal_kick' ||
+        this.phase === 'corner_kick' ||
+        this.phase === 'free_kick' ||
+        this.phase === 'throw_in' ||
+        this.phase === 'penalty' ||
+        this.phase === 'penalties_shootout' ||
+        this.phase === 'kickoff');
+
+    if (!isOwnSetPiece) {
+      if (this.phase !== 'playing') return 0;
+      const playerId = slot === 1 ? this.p1Id : this.p2Id;
+      const player = playerId ? this.players.find((p) => p.id === playerId) ?? null : null;
+      if (!player || !player.hasBall) return 0;
+    }
+
+    return Math.min(1, Math.max(0, (inp.actionHoldTime - 0.14) / 0.72));
+  }
+
   public getActionLabelForPlayer(p: PlayerState | null): string {
     if (!p) return 'Watch';
     if (this.p1AiTakeover) return 'AI Control · Press any button';
-    if (this.phase === 'penalty' || this.phase === 'penalties_shootout') return 'Hold OK: Shoot';
+    if (this.phase === 'penalty' || this.phase === 'penalties_shootout') {
+      return this.restartTeam === 'home' ? 'Hold OK: Shoot' : 'D-Pad: Move GK';
+    }
     if (this.phase === 'corner_kick' || this.phase === 'free_kick' || this.phase === 'goal_kick' || this.phase === 'throw_in' || this.phase === 'kickoff') {
       return 'OK: Take · Hold: Power';
     }
@@ -1603,13 +1628,13 @@ export class MatchEngine {
       p1PlayerRole: p1 ? p1.role : 'ST',
       p1Stamina: p1 ? Math.round(p1.stamina) : 100,
       p1HasBall: p1 ? p1.hasBall : false,
-      p1Power: !this.p1AiTakeover && this.lastInputP1.actionDown ? Math.min(1, Math.max(0, (this.lastInputP1.actionHoldTime - 0.14) / 0.72)) : 0,
+      p1Power: this.getDisplayPower(1),
       p1ActionLabel: this.getActionLabelForPlayer(p1),
       p1AiTakeover: this.p1AiTakeover,
       p2Active: this.config.localTwoPlayer && p2 !== null,
       p2PlayerName: p2 ? p2.profile.name : '',
       p2Stamina: p2 ? Math.round(p2.stamina) : 100,
-      p2Power: !this.p2AiTakeover && this.lastInputP2.actionDown ? Math.min(1, Math.max(0, (this.lastInputP2.actionHoldTime - 0.14) / 0.72)) : 0,
+      p2Power: this.getDisplayPower(2),
       p2AiTakeover: this.p2AiTakeover,
       ballNormX: this.ball.pos.x / this.pitch.halfLength,
       ballNormZ: this.ball.pos.z / this.pitch.halfWidth,

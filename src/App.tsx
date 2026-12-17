@@ -381,7 +381,7 @@ export default function App() {
           engine.config.weather === 'rainy',
         );
 
-        const p1Power = p1.actionDown ? Math.min(1, Math.max(0, (p1.actionHoldTime - 0.14) / 0.72)) : 0;
+        const p1Power = engine.getDisplayPower(1, p1);
         rs.render(engine, saveRef.current.settings.camera, alpha, dt, now, p1Power);
 
         // Throttle React HUD state updates to ~15Hz for zero layout thrash

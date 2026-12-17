@@ -63,7 +63,7 @@ export function MainMenu({ save, onNavigate, onInstantKickOff, onInstantRush }: 
           <span aria-hidden="true">·</span>
           <span>OK Select</span>
           <span aria-hidden="true">·</span>
-          <span>Hold OK Shoot or Tackle</span>
+          <span>Hold OK Shoot or Chase</span>
           <span aria-hidden="true">·</span>
           <span>Back Pause</span>
         </div>
