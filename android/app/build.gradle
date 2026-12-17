@@ -2,64 +2,65 @@ plugins {
     id 'com.android.application'
 }
 
+def ksFile = file('release.keystore')
+def hasReleaseKeystore = ksFile.exists() &&
+        System.getenv('KEYSTORE_PASSWORD') &&
+        System.getenv('KEY_ALIAS') &&
+        System.getenv('KEY_PASSWORD')
+
 android {
-    namespace 'com.pitchlinefc.tv'
-    compileSdk 34
-    buildToolsVersion '34.0.0'
+    namespace = 'com.pitchlinefc.tv'
+    compileSdk = 36
 
     defaultConfig {
-        applicationId 'com.pitchlinefc.tv'
-        minSdk 23
-        targetSdk 34
-        versionCode 1
-        versionName '1.0.0'
+        applicationId = 'com.pitchlinefc.tv'
+        minSdk = 23
+        targetSdk = 36
+        versionCode = 1
+        versionName = '1.0.0'
     }
-
-    def ksFile = file('release.keystore')
-    def hasReleaseKeystore = ksFile.exists() &&
-            System.getenv('KEYSTORE_PASSWORD') &&
-            System.getenv('KEY_ALIAS') &&
-            System.getenv('KEY_PASSWORD')
 
     signingConfigs {
         if (hasReleaseKeystore) {
-            release {
-                storeFile ksFile
-                storePassword System.getenv('KEYSTORE_PASSWORD')
-                keyAlias System.getenv('KEY_ALIAS')
-                keyPassword System.getenv('KEY_PASSWORD')
+            create('release') {
+                storeFile = ksFile
+                storePassword = System.getenv('KEYSTORE_PASSWORD')
+                keyAlias = System.getenv('KEY_ALIAS')
+                keyPassword = System.getenv('KEY_PASSWORD')
             }
         }
     }
 
     buildTypes {
         debug {
-            applicationIdSuffix '.debug'
-            debuggable true
-            minifyEnabled false
+            applicationIdSuffix = '.debug'
+            debuggable = true
+            minifyEnabled = false
         }
         release {
-            minifyEnabled false
-            shrinkResources false
+            minifyEnabled = false
+            shrinkResources = false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // Falls back to debug keystore so the release APK can be sideloaded immediately when no secrets are set
-            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+            // Falls back to the debug keystore so the release APK can be sideloaded when no secrets are set
+            signingConfig = hasReleaseKeystore
+                    ? signingConfigs.getByName('release')
+                    : signingConfigs.getByName('debug')
         }
     }
 
     lint {
-        abortOnError false
-        checkReleaseBuilds false
+        abortOnError = false
+        checkReleaseBuilds = false
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     packaging {
         resources {
-            excludes += ['/META-INF/{AL2.0,LGPL2.1}']
+            excludes += '/META-INF/{AL2.0,LGPL2.1}'
         }
     }
 }

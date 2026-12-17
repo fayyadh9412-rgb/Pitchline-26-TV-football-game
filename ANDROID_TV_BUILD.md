@@ -25,7 +25,7 @@ Pitchline FC is a real-time 3D football simulation built with **Three.js (WebGL2
    - Installs Node 22 dependencies (`npm install --legacy-peer-deps`), runs `npm run lint` and `npm test`.
    - Builds `dist/` and copies it into `android/app/src/main/assets/public/`.
    - Verifies Leanback, optional touchscreen, TV banner, and landscape flags in `AndroidManifest.xml`.
-   - Compiles both `pitchline-fc-debug.apk` and `pitchline-fc-release.apk` using JDK 17, Android SDK 34, and Gradle 8.7.
+   - Compiles both `pitchline-fc-debug.apk` and `pitchline-fc-release.apk` using JDK 17, Android SDK 36, and Gradle 9.9.4.
    - Uploads both APKs as workflow artifacts.
 3. Push a tag such as `v1.0.0` (`git tag v1.0.0 && git push origin v1.0.0`) to publish a GitHub Release with both APKs attached.
 4. *(Optional production signing)* Add repository secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, and `KEY_PASSWORD`. Without them, the release APK is signed with the debug keystore so it can still be sideloaded immediately via ADB.

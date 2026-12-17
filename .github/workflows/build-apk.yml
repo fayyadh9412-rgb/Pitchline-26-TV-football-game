@@ -55,7 +55,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Configure Android SDK 34
+      - name: Configure Android SDK 36
         run: |
           set -euo pipefail
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
@@ -83,18 +83,18 @@ jobs:
 
           PKGS=()
           [ -d "$SDK/platform-tools" ] || PKGS+=("platform-tools")
-          [ -d "$SDK/platforms/android-34" ] || PKGS+=("platforms;android-34")
-          [ -d "$SDK/build-tools/34.0.0" ] || PKGS+=("build-tools;34.0.0")
+          [ -d "$SDK/platforms/android-36" ] || PKGS+=("platforms;android-36")
+          [ -d "$SDK/build-tools/36.0.0" ] || PKGS+=("build-tools;36.0.0")
           if [ "${#PKGS[@]}" -gt 0 ]; then
             $SUDO "$SDKMANAGER" --sdk_root="$SDK" "${PKGS[@]}"
           fi
 
           printf 'sdk.dir=%s\n' "$SDK" > android/local.properties
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle 9.9.4
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.7'
+          gradle-version: '9.9.4'
 
       - name: Decode optional release keystore
         env:
@@ -110,7 +110,22 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
+        run: |
+          gradle --version
+          set +e
+          gradle assembleDebug assembleRelease --no-daemon --stacktrace > /tmp/gradle-build.log 2>&1
+          STATUS=$?
+          set -e
+          cat /tmp/gradle-build.log
+          if [ "$STATUS" -ne 0 ]; then
+            {
+              echo "### Gradle Build Error"
+              echo '```'
+              grep -A 15 "FAILURE:" /tmp/gradle-build.log || tail -n 40 /tmp/gradle-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$STATUS"
+          fi
 
       - name: Stage APK outputs
         run: |
