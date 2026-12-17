@@ -382,10 +382,12 @@ export interface HUDMatchSnapshot {
   p1HasBall: boolean;
   p1Power: number; // 0..1
   p1ActionLabel: string;
+  p1AiTakeover: boolean;
   p2Active: boolean;
   p2PlayerName: string;
   p2Stamina: number;
   p2Power: number;
+  p2AiTakeover: boolean;
   ballNormX: number; // -1..1 for radar
   ballNormZ: number; // -1..1 for radar
   radarDots: Array<{ x: number; z: number; team: TeamSide; controlled: number; hasBall: boolean; gk: boolean }>;

@@ -354,6 +354,8 @@ function resolveBallPlayerCollisions(
         const speed = Math.hypot(ball.vel.x, ball.vel.y, ball.vel.z);
         cb?.onPlayerBallContact?.(p, ball, true, speed);
         if (ball.ownerId !== null) return;
+        // Skip body capsule check on the same substep if the diving parry already handled contact
+        if (ball.lastTouchPlayerId === p.id && ball.pickupCooldown > 0) continue;
       }
     }
 
@@ -384,23 +386,36 @@ function resolveBallPlayerCollisions(
       ball.pos.x += nx * pen;
       ball.pos.z += nz * pen;
 
-      const relVx = ball.vel.x - p.vel.x;
-      const relVz = ball.vel.z - p.vel.z;
-      const impactSpeed = Math.hypot(relVx, ball.vel.y, relVz);
+      const preVx = ball.vel.x;
+      const preVy = ball.vel.y;
+      const preVz = ball.vel.z;
+      const relVx = preVx - p.vel.x;
+      const relVz = preVz - p.vel.z;
+      const impactSpeed = Math.hypot(relVx, preVy, relVz);
 
-      const isKeeperSave = isKeeper && impactSpeed > 7.5 && Math.abs(p.pos.x) > 15;
+      const isKeeperSave = isKeeper && ball.lastTouchTeam !== p.team && impactSpeed > 7.5 && Math.abs(p.pos.x) > 15;
       cb?.onPlayerBallContact?.(p, ball, isKeeperSave, impactSpeed);
       if (ball.ownerId !== null) return;
 
-      // Physical rebound if the callback didn't assign ownership
+      // If callback explicitly redirected the ball (e.g. GK parry or header), skip stale rebound
+      if (
+        Math.abs(ball.vel.x - preVx) > 0.05 ||
+        Math.abs(ball.vel.y - preVy) > 0.05 ||
+        Math.abs(ball.vel.z - preVz) > 0.05
+      ) {
+        continue;
+      }
+
+      // Physical rebound if the callback didn't assign ownership or redirect the ball
       const vn = relVx * nx + relVz * nz;
       if (vn < 0) {
-        const bounce = isKeeper ? 0.42 : 0.36;
+        const bounce = isKeeper ? 0.38 : 0.28;
         ball.vel.x -= (1 + bounce) * vn * nx;
         ball.vel.z -= (1 + bounce) * vn * nz;
         ball.vel.y *= 0.65;
         ball.lastTouchTeam = p.team;
         ball.lastTouchPlayerId = p.id;
+        ball.pickupCooldown = Math.max(ball.pickupCooldown, 0.10);
       }
     }
   }
@@ -625,8 +640,10 @@ export class PhysicsSystem {
       resolveGoalFrameAndNet(ball, prevX, prevY, prevZ, pitch, 'home', cb);
       resolveGoalFrameAndNet(ball, prevX, prevY, prevZ, pitch, 'away', cb);
 
-      // Player body and goalkeeper collisions
-      resolveBallPlayerCollisions(ball, players, cb);
+      // Player body and goalkeeper collisions (skip once the ball is inside a goal)
+      if (ball.inGoal === null) {
+        resolveBallPlayerCollisions(ball, players, cb);
+      }
     }
 
     // Update motion state

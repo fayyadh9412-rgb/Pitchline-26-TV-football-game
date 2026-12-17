@@ -119,9 +119,16 @@ export function MatchHUD({ hud, settings, onPause, onCycleCamera }: MatchHUDProp
         <div className="w-60 hidden md:flex flex-col gap-1">
           {hud.p2Active && (
             <div className="bg-[#0B0F16]/88 border border-sky-400/35 rounded-md px-3 py-2 text-xs">
-              <div className="flex items-center justify-between text-sky-300 font-semibold">
-                <span>P2 · {hud.p2PlayerName}</span>
-                <span className="font-mono tabular-nums">{hud.p2Stamina}%</span>
+              <div className="flex items-center justify-between gap-2 text-sky-300 font-semibold">
+                <span className="truncate">P2 · {hud.p2PlayerName}</span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {hud.p2AiTakeover && (
+                    <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/45 rounded-sm leading-none">
+                      AI AUTO
+                    </span>
+                  )}
+                  <span className="font-mono tabular-nums">{hud.p2Stamina}%</span>
+                </div>
               </div>
               <div className="h-1 bg-slate-700 rounded mt-1 overflow-hidden">
                 <div className="h-full bg-sky-400" style={{ width: `${hud.p2Stamina}%` }} />
@@ -175,7 +182,14 @@ export function MatchHUD({ hud, settings, onPause, onCycleCamera }: MatchHUDProp
               <span className="font-mono text-xs font-semibold text-[#B8F22D] tabular-nums">#{hud.p1PlayerNumber}</span>
               <span className="text-sm font-bold text-white truncate">{hud.p1PlayerName || 'Player 1'}</span>
             </div>
-            <span className="text-[11px] font-semibold text-slate-400">{hud.p1PlayerRole}</span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {hud.p1AiTakeover && (
+                <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 bg-amber-400/20 text-amber-300 border border-amber-400/45 rounded-sm leading-none">
+                  AI AUTO
+                </span>
+              )}
+              <span className="text-[11px] font-semibold text-slate-400">{hud.p1PlayerRole}</span>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">

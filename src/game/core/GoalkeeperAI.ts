@@ -28,6 +28,7 @@ export class GoalkeeperAI {
     pitch: PitchDimensions,
     difficulty: DifficultyLevel,
     dt: number,
+    simTime = Infinity,
   ): GKDecision {
     const defendDir = gk.team === 'home' ? -1 : 1; // -X for home, +X for away
     const goalX = defendDir * pitch.halfLength;
@@ -98,7 +99,10 @@ export class GoalkeeperAI {
     const ballInBox =
       (gk.team === 'home' ? ball.pos.x < -pitch.halfLength + pitch.penaltyLength * 0.72 : ball.pos.x > pitch.halfLength - pitch.penaltyLength * 0.72) &&
       Math.abs(ball.pos.z) < pitch.penaltyWidth * 0.34;
-    if (ball.ownerId === null && ballInBox && ballSpeed < 7.5 && distToBall < 9.5) {
+    const justKickedBySelf =
+      gk.kickCooldown > 0 ||
+      (ball.lastTouchPlayerId === gk.id && Number.isFinite(simTime) && simTime - ball.lastKickTime < 1.25);
+    if (ball.ownerId === null && ballInBox && ballSpeed < 7.5 && distToBall < 9.5 && !justKickedBySelf) {
       return this.steerToward(gk, ball.pos.x, ball.pos.z, true);
     }
 

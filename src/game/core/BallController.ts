@@ -15,7 +15,15 @@ export interface KickResult {
 }
 
 export class BallController {
-  public attachToPlayer(ball: BallState, player: PlayerState): void {
+  public attachToPlayer(ball: BallState, player: PlayerState, players?: PlayerState[]): void {
+    if (players && ball.ownerId && ball.ownerId !== player.id) {
+      for (let i = 0; i < players.length; i++) {
+        if (players[i].id === ball.ownerId) {
+          players[i].hasBall = false;
+          break;
+        }
+      }
+    }
     ball.ownerId = player.id;
     ball.lastTouchTeam = player.team;
     ball.lastTouchPlayerId = player.id;

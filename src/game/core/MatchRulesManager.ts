@@ -242,10 +242,15 @@ export class MatchRulesManager {
     ball.pos.x = 0;
     ball.pos.y = PHYSICS_CONSTANTS.BALL_RADIUS;
     ball.pos.z = 0;
+    ball.prevPos.x = ball.pos.x;
+    ball.prevPos.y = ball.pos.y;
+    ball.prevPos.z = ball.pos.z;
     ball.vel.x = 0; ball.vel.y = 0; ball.vel.z = 0;
     ball.spin.x = 0; ball.spin.y = 0; ball.spin.z = 0;
     ball.ownerId = null;
+    ball.pickupCooldown = 0;
     ball.inGoal = null;
+    ball.netImpactStrength = 0;
     ball.motionState = 'stationary';
 
     let taker: PlayerState | null = null;
@@ -260,7 +265,11 @@ export class MatchRulesManager {
       p.action = 'idle';
       p.actionTimer = 0;
       p.stunTimer = 0;
+      p.kickCooldown = 0;
+      p.tackleCooldown = 0;
       p.gkHoldTimer = 0;
+      p.gkReactionTimer = 0;
+      p.gkDiveDir = 0;
 
       const tactics = p.team === 'home' ? homeTactics : awayTactics;
       const slots = FORMATIONS[format === '5v5' ? '1-2-1-1' : tactics.formation] ?? FORMATIONS['4-3-3'];
@@ -319,12 +328,17 @@ export class MatchRulesManager {
     pitch: PitchDimensions,
   ): PlayerState | null {
     ball.pos.x = spot.x;
-    ball.pos.y = PHYSICS_CONSTANTS.BALL_RADIUS;
+    ball.pos.y = phase === 'throw_in' ? 1.55 : PHYSICS_CONSTANTS.BALL_RADIUS;
     ball.pos.z = spot.z;
+    ball.prevPos.x = ball.pos.x;
+    ball.prevPos.y = ball.pos.y;
+    ball.prevPos.z = ball.pos.z;
     ball.vel.x = 0; ball.vel.y = 0; ball.vel.z = 0;
     ball.spin.x = 0; ball.spin.y = 0; ball.spin.z = 0;
     ball.ownerId = null;
+    ball.pickupCooldown = 0;
     ball.inGoal = null;
+    ball.netImpactStrength = 0;
     ball.motionState = 'stationary';
 
     const attackDir = restartTeam === 'home' ? 1 : -1;
@@ -340,10 +354,17 @@ export class MatchRulesManager {
       p.action = 'idle';
       p.actionTimer = 0;
       p.stunTimer = 0;
+      p.kickCooldown = 0;
+      p.tackleCooldown = 0;
+      p.gkHoldTimer = 0;
+      p.gkReactionTimer = 0;
+      p.gkDiveDir = 0;
 
       if (p.team === restartTeam) {
-        if (phase === 'goal_kick' && p.role === 'GK') {
-          taker = p;
+        if (phase === 'goal_kick') {
+          if (p.role === 'GK') {
+            taker = p;
+          }
         } else if (phase === 'penalty' || phase === 'penalties_shootout') {
           if (p.role !== 'GK' && (!taker || p.profile.shooting > taker.profile.shooting)) {
             taker = p;
@@ -359,7 +380,11 @@ export class MatchRulesManager {
     }
 
     const oppGoalX = attackDir * pitch.halfLength;
+    const ownGoalX = -attackDir * pitch.halfLength;
     const minDefDist = phase === 'throw_in' ? 3.5 : phase === 'corner_kick' ? 8.5 : 9.15;
+    let gkCbCount = 0;
+    let gkMidCount = 0;
+    let gkFwdCount = 0;
 
     for (let i = 0; i < players.length; i++) {
       const p = players[i];
@@ -380,6 +405,64 @@ export class MatchRulesManager {
           p.pos.z = ((p.slotIndex - 5) * 2.1);
           p.facing = Math.atan2(spot.z - p.pos.z, spot.x - p.pos.x);
         }
+      } else if (phase === 'goal_kick') {
+        if (p.team !== restartTeam) {
+          if (p.role === 'GK') {
+            p.pos.x = oppGoalX - attackDir * 1.4;
+            p.pos.z = 0;
+          } else {
+            // Keep all opponents legally outside the penalty box
+            const distFromOwnGoal = (p.pos.x - ownGoalX) * attackDir;
+            if (distFromOwnGoal < pitch.penaltyLength + 2.2) {
+              p.pos.x = ownGoalX + attackDir * (pitch.penaltyLength + 2.4 + (p.slotIndex % 4) * 1.6);
+              if (Math.abs(p.pos.z - spot.z) < 2.2) {
+                p.pos.z = spot.z + (p.slotIndex % 2 === 0 ? 1 : -1) * 3.8;
+              }
+            }
+          }
+        } else {
+          // Spread restarting teammates wide and upfield so the goal-kick lane is completely clear
+          const cbLaneZ = Math.min(pitch.halfWidth - 3.0, Math.max(9.0, pitch.halfWidth * 0.36));
+          if (p.role === 'CB') {
+            const idx = gkCbCount++;
+            if (idx < 2) {
+              const s = idx === 0 ? -1 : 1;
+              p.pos.x = ownGoalX + attackDir * Math.max(8.5, pitch.penaltyLength * 0.84);
+              p.pos.z = s * cbLaneZ;
+            } else {
+              // Third CB in a back-3 steps upfield off-center instead of blocking the central lane
+              p.pos.x = ownGoalX + attackDir * Math.max(13.5, pitch.penaltyLength * 1.42);
+              p.pos.z = -Math.sign(spot.z || 1) * Math.min(pitch.halfWidth - 3.0, cbLaneZ + 2.5);
+            }
+          } else if (p.role === 'LB' || p.role === 'RB') {
+            const s = p.role === 'LB' ? -1 : 1;
+            p.pos.x = ownGoalX + attackDir * Math.max(12.0, pitch.penaltyLength * 1.28);
+            p.pos.z = s * Math.min(pitch.halfWidth - 2.5, pitch.halfWidth * 0.70);
+          } else if (p.role === 'CDM' || p.role === 'CM' || p.role === 'CAM') {
+            const idx = gkMidCount++;
+            const band = (idx % 3) - 1;
+            const depth = pitch.length * (0.36 + (idx % 2) * 0.08);
+            p.pos.x = ownGoalX + attackDir * depth;
+            p.pos.z = band * pitch.halfWidth * 0.42;
+          } else {
+            const idx = gkFwdCount++;
+            const s = p.role === 'LW' ? -1 : p.role === 'RW' ? 1 : ((idx % 2) * 2 - 1) * 0.25;
+            p.pos.x = ownGoalX + attackDir * pitch.length * (p.role === 'ST' ? 0.62 : 0.56);
+            p.pos.z = s * pitch.halfWidth * 0.55;
+          }
+
+          // Guarantee no teammate stands within 7.5m of the goal-kick spot
+          const dx = p.pos.x - spot.x;
+          const dz = p.pos.z - spot.z;
+          const d = Math.hypot(dx, dz);
+          if (d < 7.5) {
+            const pushZ = dz === 0 ? -Math.sign(spot.z || 1) : Math.sign(dz);
+            p.pos.z = spot.z + pushZ * Math.max(7.5, Math.abs(dz) + 3.0);
+            p.pos.x = ownGoalX + attackDir * Math.max((p.pos.x - ownGoalX) * attackDir, pitch.penaltyLength * 0.9);
+          }
+        }
+        p.pos.x = Math.max(-pitch.halfLength + 1.2, Math.min(pitch.halfLength - 1.2, p.pos.x));
+        p.pos.z = Math.max(-pitch.halfWidth + 1.5, Math.min(pitch.halfWidth - 1.5, p.pos.z));
       } else if (phase === 'corner_kick') {
         if (p.role === 'GK') {
           p.pos.x = (p.team === 'home' ? -1 : 1) * (pitch.halfLength - 1.2);
@@ -390,9 +473,21 @@ export class MatchRulesManager {
         } else if (p.team !== restartTeam && (p.role === 'CB' || p.role === 'LB' || p.role === 'RB' || p.role === 'CDM')) {
           p.pos.x = oppGoalX - attackDir * (5.2 + (p.slotIndex % 3) * 2.2);
           p.pos.z = ((p.slotIndex % 5) - 2) * 2.4;
+        } else {
+          // Keep other nearby teammates/opponents from crowding the corner taker
+          const dx = p.pos.x - spot.x;
+          const dz = p.pos.z - spot.z;
+          const d = Math.hypot(dx, dz);
+          const minR = p.team !== restartTeam ? minDefDist : 4.2;
+          if (d < minR) {
+            const nx = d > 0.1 ? dx / d : -Math.sign(spot.x || 1);
+            const nz = d > 0.1 ? dz / d : -Math.sign(spot.z || 1);
+            p.pos.x = Math.max(-pitch.halfLength + 1.2, Math.min(pitch.halfLength - 1.2, spot.x + nx * (minR + 0.4)));
+            p.pos.z = Math.max(-pitch.halfWidth + 1.2, Math.min(pitch.halfWidth - 1.2, spot.z + nz * (minR + 0.4)));
+          }
         }
       } else {
-        // Push opponents back to legal minimum distance
+        // Push opponents back to legal minimum distance and keep teammates from blocking the taker
         const dx = p.pos.x - spot.x;
         const dz = p.pos.z - spot.z;
         const d = Math.hypot(dx, dz);
@@ -401,6 +496,11 @@ export class MatchRulesManager {
           const nz = d > 0.1 ? dz / d : 0;
           p.pos.x = Math.max(-pitch.halfLength + 1, Math.min(pitch.halfLength - 1, spot.x + nx * (minDefDist + 0.4)));
           p.pos.z = Math.max(-pitch.halfWidth + 1, Math.min(pitch.halfWidth - 1, spot.z + nz * (minDefDist + 0.4)));
+        } else if (p.team === restartTeam && d < 3.4) {
+          const nx = d > 0.1 ? dx / d : -Math.sign(spot.x || -attackDir);
+          const nz = d > 0.1 ? dz / d : -Math.sign(spot.z || 1);
+          p.pos.x = Math.max(-pitch.halfLength + 1.2, Math.min(pitch.halfLength - 1.2, spot.x + nx * 3.8));
+          p.pos.z = Math.max(-pitch.halfWidth + 1.2, Math.min(pitch.halfWidth - 1.2, spot.z + nz * 3.8));
         }
         // Bring one friendly receiver nearby on throw-ins
         if (phase === 'throw_in' && p.team === restartTeam && p.role !== 'GK' && d > 18 && p.slotIndex % 3 === 1) {
@@ -409,7 +509,7 @@ export class MatchRulesManager {
         }
       }
       p.facing = Math.atan2(spot.z - p.pos.z, spot.x - p.pos.x);
-      p.prevPos.x = p.pos.x; p.prevPos.z = p.pos.z;
+      p.prevPos.x = p.pos.x; p.prevPos.y = p.pos.y; p.prevPos.z = p.pos.z;
     }
 
     if (taker) {
@@ -430,6 +530,7 @@ export class MatchRulesManager {
         taker.facing = Math.atan2(toGoalZ, toGoalX);
       }
       taker.prevPos.x = taker.pos.x;
+      taker.prevPos.y = taker.pos.y;
       taker.prevPos.z = taker.pos.z;
     }
 

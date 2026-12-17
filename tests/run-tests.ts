@@ -599,6 +599,256 @@ test('11b. 600-tick (~10s) headless 11v11 stress simulation stays finite and bou
   assert(elapsedMs < 4000, `600 headless ticks took too long: ${elapsedMs}ms`);
 });
 
+// 12. Post-goal kickoff & set-piece prevPos reset + P1 controller retention
+test('12. Kickoff after goal syncs ball.prevPos to center spot and keeps a valid P1 controller', () => {
+  const eng = new MatchEngine(makeConfig({ format: '11v11' }));
+  const neutral = createNeutralInput();
+  // Simulate a goal inside away net
+  eng.phase = 'playing';
+  eng.ball.ownerId = null;
+  eng.ball.pos.x = P.halfLength - 0.1;
+  eng.ball.pos.y = 1.0;
+  eng.ball.pos.z = 0;
+  eng.ball.prevPos.x = P.halfLength - 0.5;
+  eng.ball.vel.x = 18;
+  eng.ball.vel.y = 0;
+  eng.ball.vel.z = 0;
+  eng.ball.lastTouchTeam = 'home';
+
+  for (let i = 0; i < 10 && eng.phase === 'playing'; i++) {
+    eng.fixedStep(DT, neutral, neutral);
+  }
+  assertEqual(eng.phase, 'goal_scored', 'Ball crossing goal line triggers goal_scored');
+
+  // Skip celebration to trigger away kickoff
+  eng.fixedStep(DT, { ...neutral, shortPressTriggered: true }, neutral);
+  assertEqual(eng.phase, 'kickoff', 'Transitions to post-goal kickoff');
+  assertEqual(eng.restartTeam, 'away', 'Conceding away team takes kickoff');
+  assert(Math.hypot(eng.ball.pos.x, eng.ball.pos.z) < 1e-4, 'Ball is at center spot');
+  assert(
+    Math.hypot(eng.ball.prevPos.x - eng.ball.pos.x, eng.ball.prevPos.y - eng.ball.pos.y, eng.ball.prevPos.z - eng.ball.pos.z) < 1e-4,
+    `ball.prevPos must match ball.pos on kickoff (no goal-to-center bounce); got prevPos=(${eng.ball.prevPos.x}, ${eng.ball.prevPos.z})`,
+  );
+
+  // Stay synced across waiting ticks
+  for (let i = 0; i < 20; i++) {
+    eng.fixedStep(DT, neutral, neutral);
+    assert(
+      Math.hypot(eng.ball.prevPos.x - eng.ball.pos.x, eng.ball.prevPos.z - eng.ball.pos.z) < 1e-4,
+      `ball.prevPos drifted during kickoff wait tick ${i}`,
+    );
+  }
+
+  // P1 must still have an active controlled home outfield player when away kicks off
+  const p1Players = eng.players.filter((p) => p.isControlledBy === 1);
+  assertEqual(p1Players.length, 1, 'Exactly one player must remain marked isControlledBy === 1');
+  assertEqual(p1Players[0].team, 'home', 'P1 controlled player must be on home team');
+  assert(p1Players[0].role !== 'GK', 'P1 controlled player on defending kickoff must be outfield');
+  assertEqual(p1Players[0].id, eng.p1Id, 'p1Id matches controlled player');
+});
+
+// 13. Goal-kick defender lane clearance, clean exit, and parry stale-rebound prevention
+test('13. Goal kick clears own defenders from lane, exits cleanly, and parry velocity is not reversed', () => {
+  const eng = new MatchEngine(makeConfig({ format: '11v11' }));
+  const neutral = createNeutralInput();
+  // Send ball behind home goal line (touched by away) -> home goal kick
+  eng.phase = 'playing';
+  const homeGK = eng.players.find((p) => p.team === 'home' && p.role === 'GK')!;
+  // Deliberately crowd a home CB right in front of the six-yard spot
+  const homeCB = eng.players.find((p) => p.team === 'home' && p.role === 'CB')!;
+  homeCB.pos.x = -P.halfLength + P.sixYardLength + 1.2;
+  homeCB.pos.z = 3.2;
+
+  eng.ball.ownerId = null;
+  eng.ball.pos.x = -P.halfLength - 0.5;
+  eng.ball.pos.y = 0.5;
+  eng.ball.pos.z = 10;
+  eng.ball.prevPos.x = -P.halfLength - 0.2;
+  eng.ball.vel.x = -5;
+  eng.ball.lastTouchTeam = 'away';
+
+  eng.fixedStep(DT, neutral, neutral);
+  assertEqual(eng.phase, 'goal_kick', 'Should award home goal kick');
+  assertEqual(eng.restartTeam, 'home', 'Home takes the goal kick');
+  assertEqual(eng.setPieceTakerId, homeGK.id, 'Goalkeeper must be the goal-kick taker');
+  assert(
+    Math.hypot(eng.ball.prevPos.x - eng.ball.pos.x, eng.ball.prevPos.z - eng.ball.pos.z) < 1e-4,
+    'Goal kick resets ball.prevPos to set-piece spot',
+  );
+
+  // Every non-taker teammate must be at least 7m clear of the goal-kick spot
+  for (const p of eng.players) {
+    if (p.id === homeGK.id) continue;
+    if (p.team === 'home') {
+      const d = Math.hypot(p.pos.x - eng.setPieceSpot.x, p.pos.z - eng.setPieceSpot.z);
+      assert(d >= 7.0, `Home ${p.role} too close to goal-kick spot (${d.toFixed(2)}m)`);
+    } else if (p.role !== 'GK') {
+      const distGoal = p.pos.x - (-P.halfLength);
+      assert(distGoal >= P.penaltyLength + 1.8, `Away ${p.role} must be outside penalty box (${distGoal.toFixed(2)}m)`);
+    }
+  }
+
+  // Wait timer out, then take a long goal kick
+  for (let i = 0; i < 40; i++) eng.fixedStep(DT, neutral, neutral);
+  eng.fixedStep(DT, { ...neutral, longPressReleased: true, longPressPower: 0.7 }, neutral);
+  assertEqual(eng.phase, 'playing', 'Goal kick transitions to playing');
+  assert(
+    Math.hypot(eng.ball.prevPos.x - eng.ball.pos.x, eng.ball.prevPos.z - eng.ball.pos.z) < 1e-4,
+    'ball.prevPos synced immediately on goal-kick release',
+  );
+  // Advance 0.5s: ball must travel well upfield without bouncing back to GK
+  for (let i = 0; i < 30; i++) eng.fixedStep(DT, neutral, neutral);
+  assert(eng.ball.pos.x > eng.setPieceSpot.x + 8, `Goal kick should travel upfield, stuck at x=${eng.ball.pos.x.toFixed(2)}`);
+  assert(eng.ball.ownerId !== homeGK.id, 'Goal kick must not bounce back into GK hands');
+  assert(eng.p1Id !== homeGK.id, 'P1 controller should switch off GK after goal kick');
+
+  // Verify PhysicsSystem does NOT overwrite a GK parry velocity with stale rebound
+  const phys = new PhysicsSystem();
+  const ball = createBall();
+  const gk = createPlayerState(CLUB_TEAMS[0].roster[0], 'away', 0, 'GK', 50, 0);
+  gk.facing = Math.PI;
+  ball.pos.x = 50 - (PHYSICS_CONSTANTS.PLAYER_RADIUS + 0.16 + R) + 0.02;
+  ball.pos.y = 1.0;
+  ball.pos.z = 0;
+  ball.vel.x = 30;
+  ball.vel.y = 0;
+  ball.vel.z = 0;
+  ball.lastTouchTeam = 'home';
+  phys.stepBall(ball, [gk], P, DT, false, {
+    onPlayerBallContact: (p, b) => {
+      b.vel.x = -10;
+      b.vel.y = 3.2;
+      b.vel.z = 11;
+      b.lastTouchTeam = p.team;
+      b.lastTouchPlayerId = p.id;
+      b.pickupCooldown = 0.25;
+    },
+  });
+  // If stale rebound ran, vel.x would have been blasted to ~-50 instead of staying near -10
+  assert(ball.vel.x < -6 && ball.vel.x > -14, `Parry vel.x should not be corrupted by stale rebound (got ${ball.vel.x.toFixed(2)})`);
+  assert(ball.vel.z > 8, `Parry vel.z should deflect wide (got ${ball.vel.z.toFixed(2)})`);
+});
+
+// 14. Throw-in aimed outward still enters the pitch cleanly (no infinite throw-in loop)
+test('14. Throw-in aimed outward clamps inward and stays in play', () => {
+  const eng = new MatchEngine(makeConfig({ format: '11v11' }));
+  const neutral = createNeutralInput();
+  eng.phase = 'playing';
+  eng.ball.ownerId = null;
+  eng.ball.pos.x = 12;
+  eng.ball.pos.y = 0.3;
+  eng.ball.pos.z = P.halfWidth + 0.4;
+  eng.ball.lastTouchTeam = 'away';
+  eng.fixedStep(DT, neutral, neutral);
+  assertEqual(eng.phase, 'throw_in', 'Should trigger throw-in');
+  assertEqual(eng.restartTeam, 'home', 'Home takes throw-in');
+
+  // Wait timer while holding DOWN (outward toward +Z) and release throw
+  for (let i = 0; i < 40; i++) eng.fixedStep(DT, { ...neutral, moveZ: 1 }, neutral);
+  eng.fixedStep(DT, { ...neutral, moveZ: 1, shortPressTriggered: true }, neutral);
+  assertEqual(eng.phase, 'playing', 'Throw-in transitions to playing');
+  assert(eng.ball.vel.z < -2, `Throw-in must launch inward (-Z), got vz=${eng.ball.vel.z.toFixed(2)}`);
+  assert(Math.abs(eng.ball.pos.z) < P.halfWidth - R, 'Throw-in release position must be strictly inside pitch');
+  for (let i = 0; i < 15; i++) eng.fixedStep(DT, neutral, neutral);
+  assertEqual(eng.phase, 'playing', 'Throw-in must remain in play without immediate re-throw loop');
+});
+
+// 15. 3-second idle AI takeover engages, pauses during goal_scored, takes set pieces, and yields on any input
+test('15. Idle AI takeover engages at 3.0s, pauses on celebrations, takes set pieces, and releases on input', () => {
+  const eng = new MatchEngine(makeConfig({ format: '11v11' }));
+  const neutral = createNeutralInput();
+
+  // During goal_scored, idle timer must NOT advance
+  eng.phase = 'goal_scored';
+  eng.phaseTimer = 10;
+  for (let i = 0; i < 240; i++) eng.fixedStep(DT, neutral, neutral); // 4 seconds
+  assertEqual(eng.p1AiTakeover, false, 'Idle takeover must not engage during goal_scored');
+  assert(eng.p1IdleTimer < 0.01, 'Idle timer must stay paused during goal_scored');
+
+  // Return to home kickoff: after 2.5s still human; after 3.1s AI takes over and executes kickoff
+  eng.initKickoff('home', false);
+  for (let i = 0; i < 150; i++) eng.fixedStep(DT, neutral, neutral); // 2.5s
+  assertEqual(eng.p1AiTakeover, false, 'AI takeover should not engage before 3.0s');
+  assertEqual(eng.phase, 'kickoff', 'Home kickoff waits for human before 3.0s');
+
+  for (let i = 0; i < 40; i++) eng.fixedStep(DT, neutral, neutral); // +0.67s -> 3.17s
+  assertEqual(eng.p1AiTakeover, true, 'AI takeover must engage after 3.0s idle');
+  assertEqual(eng.phase, 'playing', 'AI takeover automatically takes the pending home kickoff');
+  const hudAi = eng.buildHUDSnapshot(60, 1, 'medium');
+  assertEqual(hudAi.p1AiTakeover, true, 'HUD snapshot reports p1AiTakeover = true');
+
+  // Any input immediately returns control to the human
+  eng.fixedStep(DT, { ...neutral, moveX: 0.8 }, neutral);
+  assertEqual(eng.p1AiTakeover, false, 'D-pad input immediately disables AI takeover');
+  assertEqual(eng.p1IdleTimer, 0, 'Idle timer resets to 0 on input');
+
+  // If already in AI takeover when a goal happens, stay in AI takeover until input is pressed
+  for (let i = 0; i < 190; i++) eng.fixedStep(DT, neutral, neutral);
+  assertEqual(eng.p1AiTakeover, true, 'AI takeover re-engages after 3.0s idle');
+  eng.phase = 'goal_scored';
+  eng.phaseTimer = 5;
+  for (let i = 0; i < 30; i++) eng.fixedStep(DT, neutral, neutral);
+  assertEqual(eng.p1AiTakeover, true, 'Existing AI takeover persists through goal_scored');
+});
+
+// 16. Holding OK while defending auto-chases opposing ball carrier, steals ball, and releasing OK does not kick it away
+test('16. Hold OK on defense auto-chases, steals possession, and suppresses kick on release', () => {
+  const eng = new MatchEngine(makeConfig({ format: '11v11' }));
+  const neutral = createNeutralInput();
+  eng.phase = 'playing';
+
+  const defender = eng.players.find((p) => p.team === 'home' && p.role === 'CB')!;
+  const attacker = eng.players.find((p) => p.team === 'away' && p.role === 'ST')!;
+  // Clear other players away from center duel
+  for (const p of eng.players) {
+    if (p.id !== defender.id && p.id !== attacker.id && p.role !== 'GK') {
+      p.pos.x = p.team === 'home' ? -35 : 35;
+      p.pos.z = (p.slotIndex - 5) * 4;
+      p.prevPos.x = p.pos.x;
+      p.prevPos.z = p.pos.z;
+    }
+  }
+  defender.pos.x = -3.8;
+  defender.pos.z = 0;
+  defender.prevPos.x = -3.8;
+  defender.prevPos.z = 0;
+  defender.profile = { ...defender.profile, defending: 95, pace: 92 };
+  attacker.pos.x = 0.8;
+  attacker.pos.z = 0;
+  attacker.prevPos.x = 0.8;
+  attacker.prevPos.z = 0;
+  attacker.facing = Math.PI;
+  attacker.profile = { ...attacker.profile, pace: 50, dribbling: 50 };
+
+  eng.setControlled(1, defender);
+  eng.ballCtrl.attachToPlayer(eng.ball, attacker, eng.players);
+
+  const startDist = Math.hypot(attacker.pos.x - defender.pos.x, attacker.pos.z - defender.pos.z);
+  let holdTime = 0;
+  let closedIn = false;
+  let stole = false;
+
+  for (let i = 0; i < 150; i++) {
+    holdTime += DT;
+    // Keep attacker from passing away to test pure 1v1 chase & steal
+    attacker.kickCooldown = 0.5;
+    eng.fixedStep(DT, { ...neutral, actionDown: true, actionHoldTime: holdTime }, neutral);
+    const d = Math.hypot(attacker.pos.x - defender.pos.x, attacker.pos.z - defender.pos.z);
+    if (d < startDist - 1.5) closedIn = true;
+    if (defender.hasBall && eng.ball.ownerId === defender.id) {
+      stole = true;
+      break;
+    }
+  }
+  assert(closedIn, 'Defender must automatically sprint toward opposing ball carrier while holding OK');
+  assert(stole, 'Defender must steal possession automatically while holding OK');
+
+  // Releasing OK right after winning the ball must NOT accidentally kick/clear it away
+  eng.fixedStep(DT, { ...neutral, actionDown: false, longPressReleased: true, longPressPower: 0.85 }, neutral);
+  assertEqual(defender.hasBall, true, 'Defender must keep the ball after releasing OK right after stealing');
+  assertEqual(eng.ball.ownerId, defender.id, 'Ball owner must remain the defender on release');
+});
+
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);
 if (failed > 0) {
   throw new Error(`${failed} automated test(s) failed`);

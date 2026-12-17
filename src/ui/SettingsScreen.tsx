@@ -186,7 +186,8 @@ export function SettingsScreen({
                   ['Center / OK — Short Press (Attack)', 'Ground pass to smart-selected teammate along D-Pad direction'],
                   ['Center / OK — Long Press (Attack)', 'Charged shot near goal, whipped cross out wide, or lofted long pass in own half'],
                   ['Center / OK — Short Press (Defense)', 'Switch to nearest goal-side defender (or call for pass in Player Career)'],
-                  ['Center / OK — Long Press (Defense)', 'Standing tackle (or slide tackle when fully charged); jump/head if ball is high'],
+                  ['Center / OK — Long Press (Defense)', 'Auto-chase the ball and steal from the opponent; release close for a tackle or header'],
+                  ['Idle Auto-Play (3 seconds)', 'If no button is pressed for 3 seconds during play, AI takes over automatically until you press any button'],
                   ['Back Button', 'Pause match (never exits accidentally), open quick menu, or return to previous screen'],
                   ['Play / Pause Button', 'Toggle match pause immediately'],
                 ].map(([btn, desc]) => (
