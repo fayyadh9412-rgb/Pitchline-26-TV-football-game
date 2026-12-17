@@ -1,0 +1,66 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Barlow Condensed", "Arial Narrow", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --color-pitch-bg: #0b0f16;
+  --color-pitch-surface: #141b26;
+  --color-pitch-surface-alt: #1b2433;
+  --color-pitch-accent: #b8f22d;
+  --color-pitch-accent-ink: #0b0f16;
+}
+
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background-color: #0b0f16;
+  font-family: var(--font-sans);
+  color: #f1f5f9;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: 0.015em;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Unmistakable 10-foot Android TV remote focus ring (compositor-only transitions) */
+.tv-focusable {
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1),
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+  outline: none;
+}
+
+.tv-focusable[data-focused="true"],
+.tv-focusable:focus-visible {
+  outline: 2px solid #b8f22d;
+  outline-offset: 2px;
+  transform: scale(1.018);
+  z-index: 2;
+}
+
+/* Custom discreet scrollbar for career/tournament lists */
+.tv-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.tv-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.tv-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 3px;
+}

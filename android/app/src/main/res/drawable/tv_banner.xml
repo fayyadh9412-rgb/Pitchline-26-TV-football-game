@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+    <!-- Deep obsidian background -->
+    <path android:fillColor="#0B0F16" android:pathData="M0,0h320v180h-320z" />
+    <!-- Subtle diagonal stadium turf slash -->
+    <path android:fillColor="#184D27" android:pathData="M185,0 L320,0 L320,180 L125,180 Z" />
+    <path android:fillColor="#216634" android:pathData="M215,0 L255,0 L195,180 L155,180 Z" />
+    <path android:fillColor="#216634" android:pathData="M285,0 L320,0 L260,180 L225,180 Z" />
+    <!-- Center pitch circle arc -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M235,90 m-38,0 a38,38 0 1,0 76,0 a38,38 0 1,0 -76,0"
+        android:strokeWidth="3"
+        android:strokeColor="#66FFFFFF" />
+    <!-- Volt accent stripe -->
+    <path android:fillColor="#B8F22D" android:pathData="M178,0 L187,0 L127,180 L118,180 Z" />
+    <!-- Minimalist football emblem -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M235,90 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
+    <path
+        android:fillColor="#0B0F16"
+        android:pathData="M235,83 L242,88 L239,96 L231,96 L228,88 Z" />
+    <!-- Brand bars representing Pitchline FC wordmark block -->
+    <path android:fillColor="#F8FAFC" android:pathData="M26,56 h16 v58 h-16 z M42,56 h26 c11,0 18,7 18,18 c0,11 -7,18 -18,18 h-26 v-14 h22 c4,0 7,-2 7,-4 c0,-3 -3,-4 -7,-4 h-22 z" />
+    <path android:fillColor="#B8F22D" android:pathData="M26,124 h92 v6 h-92 z" />
+</vector>
