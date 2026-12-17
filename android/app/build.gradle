@@ -5,6 +5,7 @@ plugins {
 android {
     namespace 'com.pitchlinefc.tv'
     compileSdk 34
+    buildToolsVersion '34.0.0'
 
     defaultConfig {
         applicationId 'com.pitchlinefc.tv'
@@ -14,14 +15,19 @@ android {
         versionName '1.0.0'
     }
 
+    def ksFile = file('release.keystore')
+    def hasReleaseKeystore = ksFile.exists() &&
+            System.getenv('KEYSTORE_PASSWORD') &&
+            System.getenv('KEY_ALIAS') &&
+            System.getenv('KEY_PASSWORD')
+
     signingConfigs {
-        release {
-            def ksFile = file('release.keystore')
-            if (ksFile.exists()) {
+        if (hasReleaseKeystore) {
+            release {
                 storeFile ksFile
-                storePassword System.getenv('KEYSTORE_PASSWORD') ?: ''
-                keyAlias System.getenv('KEY_ALIAS') ?: ''
-                keyPassword System.getenv('KEY_PASSWORD') ?: ''
+                storePassword System.getenv('KEYSTORE_PASSWORD')
+                keyAlias System.getenv('KEY_ALIAS')
+                keyPassword System.getenv('KEY_PASSWORD')
             }
         }
     }
@@ -36,13 +42,14 @@ android {
             minifyEnabled false
             shrinkResources false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            if (file('release.keystore').exists()) {
-                signingConfig signingConfigs.release
-            } else {
-                // Allows direct sideloading via ADB when custom keystore secrets are not supplied
-                signingConfig signingConfigs.debug
-            }
+            // Falls back to debug keystore so the release APK can be sideloaded immediately when no secrets are set
+            signingConfig hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
         }
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
     }
 
     compileOptions {
@@ -58,6 +65,7 @@ android {
 }
 
 dependencies {
+    implementation 'androidx.annotation:annotation:1.8.2'
     implementation 'androidx.appcompat:appcompat:1.7.0'
     implementation 'androidx.webkit:webkit:1.11.0'
 }

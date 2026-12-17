@@ -13,42 +13,35 @@ permissions:
 
 jobs:
   build-apk:
-    name: Verify, Build Web Bundle & Compile Android TV APKs
-    runs-on: ubuntu-latest
+    name: Build Pitchline FC Android TV APK
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
-      - name: Install dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci
-          else
-            npm install --no-audit --no-fund
-          fi
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Type-check and run automated physics & gameplay tests
+      - name: Type-check and run automated tests
         run: |
           npm run lint
           npm test
 
-      - name: Build production web bundle
-        run: npm run build
-
-      - name: Sync web bundle into Android assets
+      - name: Build web bundle and sync Android assets
         run: |
+          npm run build
           rm -rf android/app/src/main/assets/public
           mkdir -p android/app/src/main/assets/public
           cp -r dist/* android/app/src/main/assets/public/
           test -f android/app/src/main/assets/public/index.html
 
-      - name: Verify Android TV project configuration
+      - name: Verify Android TV manifest configuration
         run: |
           grep -q "LEANBACK_LAUNCHER" android/app/src/main/AndroidManifest.xml
           grep -q 'android.hardware.touchscreen' android/app/src/main/AndroidManifest.xml
@@ -57,59 +50,91 @@ jobs:
           grep -q 'sensorLandscape' android/app/src/main/AndroidManifest.xml
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK components
+      - name: Configure Android SDK 34
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+
+          SUDO=""
+          if [ ! -w "$SDK" ] 2>/dev/null; then
+            SUDO="sudo -E"
+          fi
+
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            $SUDO mkdir -p "$SDK/cmdline-tools"
+            curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q -o /tmp/cmdline-tools.zip -d /tmp/android-cmdline-tools
+            $SUDO rm -rf "$SDK/cmdline-tools/latest"
+            $SUDO mv /tmp/android-cmdline-tools/cmdline-tools "$SDK/cmdline-tools/latest"
+            rm -rf /tmp/cmdline-tools.zip /tmp/android-cmdline-tools
+          fi
+
+          set +o pipefail
+          yes | $SUDO "$SDKMANAGER" --sdk_root="$SDK" --licenses > /dev/null 2>&1 || true
+          set -o pipefail
+
+          PKGS=()
+          [ -d "$SDK/platform-tools" ] || PKGS+=("platform-tools")
+          [ -d "$SDK/platforms/android-34" ] || PKGS+=("platforms;android-34")
+          [ -d "$SDK/build-tools/34.0.0" ] || PKGS+=("build-tools;34.0.0")
+          if [ "${#PKGS[@]}" -gt 0 ]; then
+            $SUDO "$SDKMANAGER" --sdk_root="$SDK" "${PKGS[@]}"
+          fi
+
+          printf 'sdk.dir=%s\n' "$SDK" > android/local.properties
 
       - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
-          gradle-home-cache-cleanup: true
 
       - name: Decode optional release keystore
-        if: ${{ secrets.KEYSTORE_BASE64 != '' }}
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
+        run: |
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > android/app/release.keystore
+          fi
 
-      - name: Build Debug APK
-        working-directory: android
-        run: gradle assembleDebug --no-daemon
-
-      - name: Build Release APK
+      - name: Build Debug and Release APKs
         working-directory: android
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleDebug assembleRelease --no-daemon --stacktrace
 
       - name: Stage APK outputs
         run: |
+          set -euo pipefail
           mkdir -p release-apks
           cp android/app/build/outputs/apk/debug/app-debug.apk release-apks/pitchline-fc-debug.apk
-          cp android/app/build/outputs/apk/release/app-release.apk release-apks/pitchline-fc-release.apk
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk release-apks/pitchline-fc-release.apk
+          else
+            echo "Expected app-release.apk not found. Contents:"
+            ls -la android/app/build/outputs/apk/release/
+            exit 1
+          fi
           ls -lh release-apks
 
       - name: Upload Debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pitchline-fc-debug-apk
           path: release-apks/pitchline-fc-debug.apk
           if-no-files-found: error
 
       - name: Upload Release APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: pitchline-fc-release-apk
           path: release-apks/pitchline-fc-release.apk
@@ -117,7 +142,7 @@ jobs:
 
       - name: Create GitHub Release on version tag
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           files: |

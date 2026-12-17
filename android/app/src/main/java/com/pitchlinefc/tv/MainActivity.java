@@ -28,6 +28,7 @@ public class MainActivity extends AppCompatActivity {
     private boolean pageReady = false;
 
     @SuppressLint("SetJavaScriptEnabled")
+    @SuppressWarnings("deprecation")
     @Override
     protected void onCreate(@Nullable Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -129,6 +130,7 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void enterImmersiveMode() {
         View decor = getWindow().getDecorView();
         decor.setSystemUiVisibility(

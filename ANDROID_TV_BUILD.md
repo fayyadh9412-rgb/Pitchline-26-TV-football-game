@@ -22,7 +22,7 @@ Pitchline FC is a real-time 3D football simulation built with **Three.js (WebGL2
 
 1. Push this repository to GitHub (or run **Actions -> Build Android TV APK -> Run workflow**).
 2. The workflow automatically:
-   - Installs Node 20 dependencies, runs `npm run lint` and `npm test`.
+   - Installs Node 22 dependencies (`npm install --legacy-peer-deps`), runs `npm run lint` and `npm test`.
    - Builds `dist/` and copies it into `android/app/src/main/assets/public/`.
    - Verifies Leanback, optional touchscreen, TV banner, and landscape flags in `AndroidManifest.xml`.
    - Compiles both `pitchline-fc-debug.apk` and `pitchline-fc-release.apk` using JDK 17, Android SDK 34, and Gradle 8.7.
