@@ -40,6 +40,137 @@ export interface StadiumBuildOptions {
 const _dummy = new THREE.Object3D();
 const _color = new THREE.Color();
 
+/**
+ * Builds a single merged BufferGeometry containing crisp 3D FIFA pitch markings
+ * (touchlines, goal lines, halfway line, center circle & spot, penalty boxes,
+ * 6-yard boxes, penalty spots & arcs, and corner arcs) at y = 0 facing +Y.
+ * Rendered as one draw call so lines never mipmap away or z-fight on 16-bit TV GPUs.
+ */
+export function buildPitchLinesGeometry(pitch: PitchDimensions, lineWidth = 0.25): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const hwLine = lineWidth * 0.5;
+  const hl = pitch.halfLength;
+  const hw = pitch.halfWidth;
+
+  const pushTri = (
+    ax: number, az: number,
+    bx: number, bz: number,
+    cx: number, cz: number,
+  ) => {
+    positions.push(ax, 0, az, bx, 0, bz, cx, 0, cz);
+  };
+
+  const addSegment = (x0: number, z0: number, x1: number, z1: number, extend = true) => {
+    const dx = x1 - x0;
+    const dz = z1 - z0;
+    const len = Math.hypot(dx, dz);
+    if (len < 1e-5) return;
+    const tx = dx / len;
+    const tz = dz / len;
+    const nx = -tz;
+    const nz = tx;
+    const ex = extend ? hwLine : 0;
+    const ax = x0 - tx * ex;
+    const az = z0 - tz * ex;
+    const bx = x1 + tx * ex;
+    const bz = z1 + tz * ex;
+    const v0x = ax + nx * hwLine; const v0z = az + nz * hwLine;
+    const v1x = ax - nx * hwLine; const v1z = az - nz * hwLine;
+    const v2x = bx - nx * hwLine; const v2z = bz - nz * hwLine;
+    const v3x = bx + nx * hwLine; const v3z = bz + nz * hwLine;
+    pushTri(v0x, v0z, v2x, v2z, v1x, v1z);
+    pushTri(v0x, v0z, v3x, v3z, v2x, v2z);
+  };
+
+  const addArc = (cx: number, cz: number, radius: number, a0: number, a1: number, segs: number) => {
+    const ri = Math.max(0.01, radius - hwLine);
+    const ro = radius + hwLine;
+    const start = Math.min(a0, a1);
+    const end = Math.max(a0, a1);
+    for (let i = 0; i < segs; i++) {
+      const t0 = start + ((end - start) * i) / segs;
+      const t1 = start + ((end - start) * (i + 1)) / segs;
+      const c0 = Math.cos(t0); const s0 = Math.sin(t0);
+      const c1 = Math.cos(t1); const s1 = Math.sin(t1);
+      const in0x = cx + c0 * ri; const in0z = cz + s0 * ri;
+      const out0x = cx + c0 * ro; const out0z = cz + s0 * ro;
+      const in1x = cx + c1 * ri; const in1z = cz + s1 * ri;
+      const out1x = cx + c1 * ro; const out1z = cz + s1 * ro;
+      pushTri(in0x, in0z, in1x, in1z, out1x, out1z);
+      pushTri(in0x, in0z, out1x, out1z, out0x, out0z);
+    }
+  };
+
+  const addDisc = (cx: number, cz: number, radius: number, segs: number) => {
+    for (let i = 0; i < segs; i++) {
+      const t0 = (Math.PI * 2 * i) / segs;
+      const t1 = (Math.PI * 2 * (i + 1)) / segs;
+      pushTri(
+        cx, cz,
+        cx + Math.cos(t1) * radius, cz + Math.sin(t1) * radius,
+        cx + Math.cos(t0) * radius, cz + Math.sin(t0) * radius,
+      );
+    }
+  };
+
+  // Outer touchlines & goal lines
+  addSegment(-hl, -hw, hl, -hw);
+  addSegment(hl, -hw, hl, hw);
+  addSegment(hl, hw, -hl, hw);
+  addSegment(-hl, hw, -hl, -hw);
+
+  // Halfway line, center circle & center spot
+  addSegment(0, -hw, 0, hw);
+  addArc(0, 0, pitch.centerCircleRadius, 0, Math.PI * 2, 48);
+  addDisc(0, 0, 0.36, 14);
+
+  // Both penalty areas, 6-yard boxes, penalty spots, penalty arcs & corner arcs
+  for (const dir of [-1, 1]) {
+    const gx = dir * hl;
+    const inward = -dir;
+
+    const px = gx + inward * pitch.penaltyLength;
+    const ph = pitch.penaltyWidth * 0.5;
+    addSegment(gx, -ph, px, -ph);
+    addSegment(px, -ph, px, ph);
+    addSegment(px, ph, gx, ph);
+
+    const sx = gx + inward * pitch.sixYardLength;
+    const sh = pitch.sixYardWidth * 0.5;
+    addSegment(gx, -sh, sx, -sh);
+    addSegment(sx, -sh, sx, sh);
+    addSegment(sx, sh, gx, sh);
+
+    const spotX = gx + inward * pitch.penaltySpotDist;
+    addDisc(spotX, 0, 0.32, 12);
+
+    const boxEdgeDist = pitch.penaltyLength - pitch.penaltySpotDist;
+    if (pitch.centerCircleRadius > boxEdgeDist) {
+      const ang = Math.acos(boxEdgeDist / pitch.centerCircleRadius);
+      if (dir === -1) addArc(spotX, 0, pitch.centerCircleRadius, -ang, ang, 18);
+      else addArc(spotX, 0, pitch.centerCircleRadius, Math.PI - ang, Math.PI + ang, 18);
+    }
+
+    const cr = 1.15;
+    if (dir === -1) {
+      addArc(gx, -hw, cr, 0, Math.PI / 2, 8);
+      addArc(gx, hw, cr, -Math.PI / 2, 0, 8);
+    } else {
+      addArc(gx, -hw, cr, Math.PI / 2, Math.PI, 8);
+      addArc(gx, hw, cr, Math.PI, Math.PI * 1.5, 8);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  const posArr = new Float32Array(positions);
+  const normArr = new Float32Array(positions.length);
+  for (let i = 1; i < normArr.length; i += 3) normArr[i] = 1;
+  geo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+  geo.computeBoundingSphere();
+  return geo;
+}
+
 export function buildStadium(
   pitch: PitchDimensions,
   homeName: string,
@@ -126,24 +257,51 @@ export function buildStadium(
   const planeW = pitch.length * scaleX;
   const planeD = pitch.width * scaleZ;
 
-  // 1. Far horizon terrain (prevents floating box in empty void)
+  // 1. Far horizon terrain (pushed well below pitch to avoid 16-bit depth-buffer z-fighting on TV GPUs)
   const outerGeo = track(new THREE.PlaneGeometry(520, 520));
-  const outerMat = makeLit({ color: '#192a22', roughness: 0.96, metalness: 0.0 });
+  const outerMat = makeLit({
+    color: '#2d5934',
+    roughness: 0.96,
+    metalness: 0.0,
+    polygonOffset: true,
+    polygonOffsetFactor: 4,
+    polygonOffsetUnits: 4,
+  });
   const outerGround = new THREE.Mesh(outerGeo, outerMat);
   outerGround.rotation.x = -Math.PI / 2;
-  outerGround.position.y = -0.18;
+  outerGround.position.y = -0.6;
+  outerGround.renderOrder = 0;
   group.add(outerGround);
 
-  // 2. Stadium technical apron
-  const apronGeo = track(new THREE.PlaneGeometry(pitch.length + 28, pitch.width + 24));
-  const apronMat = makeLit({ color: '#18362a', roughness: 0.9, metalness: 0.02 });
-  const apron = new THREE.Mesh(apronGeo, apronMat);
-  apron.rotation.x = -Math.PI / 2;
-  apron.position.y = -0.03;
-  apron.receiveShadow = receiveShadows;
-  group.add(apron);
+  // 2. Stadium technical apron built as a 4-strip frame AROUND pitchMesh (zero overlap under the grass,
+  //    eliminating 16-bit depth-buffer occlusion on Mali-450/G31 TV GPUs and cutting fill-rate overdraw)
+  const apronMat = makeLit({
+    color: '#36823a',
+    roughness: 0.88,
+    metalness: 0.02,
+    polygonOffset: true,
+    polygonOffsetFactor: 2,
+    polygonOffsetUnits: 2,
+  });
+  const apronTotalW = Math.max(planeW + 2, pitch.length + 28);
+  const apronTotalD = Math.max(planeD + 2, pitch.width + 24);
+  const apronSideX = (apronTotalW - planeW) * 0.5;
+  const apronSideZ = (apronTotalD - planeD) * 0.5;
+  const addApronStrip = (w: number, d: number, x: number, z: number) => {
+    const stripGeo = track(new THREE.PlaneGeometry(w, d));
+    const strip = new THREE.Mesh(stripGeo, apronMat);
+    strip.rotation.x = -Math.PI / 2;
+    strip.position.set(x, -0.015, z);
+    strip.receiveShadow = receiveShadows;
+    strip.renderOrder = 1;
+    group.add(strip);
+  };
+  addApronStrip(apronTotalW, apronSideZ, 0, -(planeD + apronSideZ) * 0.5);
+  addApronStrip(apronTotalW, apronSideZ, 0, (planeD + apronSideZ) * 0.5);
+  addApronStrip(apronSideX, planeD, -(planeW + apronSideX) * 0.5, 0);
+  addApronStrip(apronSideX, planeD, (planeW + apronSideX) * 0.5, 0);
 
-  // 3. Main FIFA pitch surface (strict power-of-two texture)
+  // 3. Main FIFA pitch surface (strict power-of-two texture, no positive polygonOffset push-back)
   const pitchTex = track(createPitchTexture(pitch, maxAniso, lowMem));
   const bumpTex = lowCostShading ? null : track(createGrassBumpTexture(maxAniso));
   const pitchGeo = track(new THREE.PlaneGeometry(planeW, planeD));
@@ -151,17 +309,32 @@ export function buildStadium(
     map: pitchTex,
     bumpMap: bumpTex,
     bumpScale: 0.035,
-    roughness: 0.84,
-    metalness: 0.02,
-    polygonOffset: true,
-    polygonOffsetFactor: 1,
-    polygonOffsetUnits: 1,
+    roughness: 0.82,
+    metalness: 0.01,
   });
   const pitchMesh = new THREE.Mesh(pitchGeo, pitchMat);
   pitchMesh.rotation.x = -Math.PI / 2;
   pitchMesh.position.y = 0;
   pitchMesh.receiveShadow = receiveShadows;
+  pitchMesh.renderOrder = 1;
   group.add(pitchMesh);
+
+  // 3b. Crisp single-draw-call 3D white pitch markings (always sharp at TV broadcast distance)
+  const pitchLinesGeo = track(buildPitchLinesGeometry(pitch, lowMem ? 0.27 : 0.23));
+  const pitchLinesMat = track(
+    new THREE.MeshBasicMaterial({
+      color: '#f8fcf9',
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      depthWrite: false,
+    }),
+  );
+  const pitchLinesMesh = new THREE.Mesh(pitchLinesGeo, pitchLinesMat);
+  pitchLinesMesh.position.y = 0.02;
+  pitchLinesMesh.renderOrder = 2;
+  pitchLinesMesh.frustumCulled = false;
+  group.add(pitchLinesMesh);
 
   // 4. Perimeter LED Advertising Boards (strict power-of-two texture)
   const adBoardTex = track(createAdBoardTexture(homeName, awayName, homeColor, lowMem));
@@ -555,22 +728,26 @@ export function buildStadium(
   const updateWeatherVisuals = (weather: 'sunny' | 'cloudy' | 'rainy' | 'night') => {
     if (weather === 'rainy') {
       setPbrPitch(0.36, 0.08);
-      pitchMat.color.set('#d2e0d4');
+      pitchMat.color.set('#d9ecd9');
+      pitchLinesMat.color.set('#e6efe8');
       floodlightMat.emissiveIntensity = 1.65;
       adBoardMat.emissiveIntensity = 0.72;
     } else if (weather === 'night') {
-      setPbrPitch(0.68, 0.04);
-      pitchMat.color.set('#e8f2ea');
+      setPbrPitch(0.68, 0.03);
+      pitchMat.color.set('#edf8ee');
+      pitchLinesMat.color.set('#f4faf6');
       floodlightMat.emissiveIntensity = 2.4;
       adBoardMat.emissiveIntensity = 0.95;
     } else if (weather === 'cloudy') {
-      setPbrPitch(0.82, 0.02);
-      pitchMat.color.set('#e6ece7');
+      setPbrPitch(0.80, 0.02);
+      pitchMat.color.set('#f0f7f1');
+      pitchLinesMat.color.set('#f2f6f3');
       floodlightMat.emissiveIntensity = 0.75;
       adBoardMat.emissiveIntensity = 0.45;
     } else {
-      setPbrPitch(0.85, 0.01);
+      setPbrPitch(0.84, 0.01);
       pitchMat.color.set('#ffffff');
+      pitchLinesMat.color.set('#ffffff');
       floodlightMat.emissiveIntensity = 0.25;
       adBoardMat.emissiveIntensity = 0.28;
     }

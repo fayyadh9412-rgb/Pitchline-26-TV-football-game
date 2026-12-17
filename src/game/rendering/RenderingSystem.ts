@@ -232,7 +232,7 @@ export class RenderingSystem implements IRenderSystem {
       }
     }
 
-    this.camera = new THREE.PerspectiveCamera(36, initW / initH, 0.5, 520);
+    this.camera = new THREE.PerspectiveCamera(36, initW / initH, 1.2, 460);
 
     // Sky dome
     const skyGeo = new THREE.SphereGeometry(310, this.activeLowCostShading ? 12 : 20, this.activeLowCostShading ? 8 : 14);
@@ -241,7 +241,7 @@ export class RenderingSystem implements IRenderSystem {
     this.scene.add(this.skyMesh);
 
     // 3-point stadium lighting rig (1 shadow caster for crisp performance)
-    this.hemiLight = new THREE.HemisphereLight('#9ec5ff', '#2a4a2e', 0.85);
+    this.hemiLight = new THREE.HemisphereLight('#9ec5ff', '#458042', 0.88);
     this.scene.add(this.hemiLight);
 
     this.keyLight = new THREE.DirectionalLight('#fff2d6', 2.0);
@@ -285,46 +285,95 @@ export class RenderingSystem implements IRenderSystem {
 
     this.ballShadow = new THREE.Mesh(
       new THREE.PlaneGeometry(0.55, 0.55),
-      new THREE.MeshBasicMaterial({ map: this.shadowTex, transparent: true, depthWrite: false, opacity: 0.58 }),
+      new THREE.MeshBasicMaterial({
+        map: this.shadowTex,
+        transparent: true,
+        depthWrite: false,
+        opacity: 0.58,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      }),
     );
     this.ballShadow.rotation.x = -Math.PI / 2;
-    this.ballShadow.position.y = 0.022;
+    this.ballShadow.position.y = 0.032;
+    this.ballShadow.renderOrder = 3;
     this.scene.add(this.ballShadow);
 
     // On-pitch active player & aiming rings
     const ringSegs = this.activeLowCostShading ? 16 : 28;
     this.p1Ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.80, ringSegs),
-      new THREE.MeshBasicMaterial({ color: '#b8f22d', side: THREE.DoubleSide, transparent: true, opacity: 0.92, depthWrite: false }),
+      new THREE.RingGeometry(0.62, 0.82, ringSegs),
+      new THREE.MeshBasicMaterial({
+        color: '#b8f22d',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
     );
     this.p1Ring.rotation.x = -Math.PI / 2;
-    this.p1Ring.position.y = 0.035;
+    this.p1Ring.position.y = 0.044;
+    this.p1Ring.renderOrder = 4;
     this.scene.add(this.p1Ring);
 
     this.p1PowerArc = new THREE.Mesh(
       new THREE.RingGeometry(0.86, 1.08, ringSegs),
-      new THREE.MeshBasicMaterial({ color: '#f97316', side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }),
+      new THREE.MeshBasicMaterial({
+        color: '#f97316',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
     );
     this.p1PowerArc.rotation.x = -Math.PI / 2;
-    this.p1PowerArc.position.y = 0.038;
+    this.p1PowerArc.position.y = 0.048;
+    this.p1PowerArc.renderOrder = 4;
     this.p1PowerArc.visible = false;
     this.scene.add(this.p1PowerArc);
 
     this.p2Ring = new THREE.Mesh(
-      new THREE.RingGeometry(0.62, 0.80, ringSegs),
-      new THREE.MeshBasicMaterial({ color: '#38bdf8', side: THREE.DoubleSide, transparent: true, opacity: 0.9, depthWrite: false }),
+      new THREE.RingGeometry(0.62, 0.82, ringSegs),
+      new THREE.MeshBasicMaterial({
+        color: '#38bdf8',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.94,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
     );
     this.p2Ring.rotation.x = -Math.PI / 2;
-    this.p2Ring.position.y = 0.035;
+    this.p2Ring.position.y = 0.044;
+    this.p2Ring.renderOrder = 4;
     this.p2Ring.visible = false;
     this.scene.add(this.p2Ring);
 
     this.passTargetRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.52, 0.64, ringSegs),
-      new THREE.MeshBasicMaterial({ color: '#f8fafc', side: THREE.DoubleSide, transparent: true, opacity: 0.52, depthWrite: false }),
+      new THREE.RingGeometry(0.50, 0.68, ringSegs),
+      new THREE.MeshBasicMaterial({
+        color: '#ffffff',
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.82,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
     );
     this.passTargetRing.rotation.x = -Math.PI / 2;
-    this.passTargetRing.position.y = 0.03;
+    this.passTargetRing.position.y = 0.038;
+    this.passTargetRing.renderOrder = 4;
     this.passTargetRing.visible = false;
     this.scene.add(this.passTargetRing);
 
@@ -332,18 +381,33 @@ export class RenderingSystem implements IRenderSystem {
     this.aimArrow = new THREE.Group();
     const shaft = new THREE.Mesh(
       new THREE.PlaneGeometry(4.8, 0.22),
-      new THREE.MeshBasicMaterial({ color: '#b8f22d', transparent: true, opacity: 0.85, depthWrite: false }),
+      new THREE.MeshBasicMaterial({
+        color: '#b8f22d',
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -5,
+        polygonOffsetUnits: -5,
+      }),
     );
     shaft.rotation.x = -Math.PI / 2;
-    shaft.position.set(2.9, 0.05, 0);
+    shaft.position.set(2.9, 0.055, 0);
+    shaft.renderOrder = 5;
     this.aimArrow.add(shaft);
     const tipShape = new THREE.ConeGeometry(0.36, 0.85, 3);
     tipShape.rotateZ(-Math.PI / 2);
     const tip = new THREE.Mesh(
       tipShape,
-      new THREE.MeshBasicMaterial({ color: '#b8f22d', transparent: true, opacity: 0.95, depthWrite: false }),
+      new THREE.MeshBasicMaterial({
+        color: '#b8f22d',
+        transparent: true,
+        opacity: 0.95,
+        depthWrite: false,
+      }),
     );
-    tip.position.set(5.6, 0.06, 0);
+    tip.position.set(5.6, 0.065, 0);
+    tip.renderOrder = 5;
     this.aimArrow.add(tip);
     this.aimArrow.visible = false;
     this.scene.add(this.aimArrow);
@@ -461,7 +525,7 @@ export class RenderingSystem implements IRenderSystem {
       this.keyLight.intensity = 2.35;
       this.keyLight.position.set(48, 72, 36);
       this.hemiLight.color.set('#b9dcff');
-      this.hemiLight.groundColor.set('#365e33');
+      this.hemiLight.groundColor.set('#569e4c');
       this.hemiLight.intensity = 0.95 * hemiBoost;
       this.rimLight.color.set('#dceeff');
       this.rimLight.intensity = 0.45;
@@ -476,7 +540,7 @@ export class RenderingSystem implements IRenderSystem {
       this.keyLight.intensity = 1.55;
       this.keyLight.position.set(22, 68, 28);
       this.hemiLight.color.set('#cbd5e1');
-      this.hemiLight.groundColor.set('#2c472f');
+      this.hemiLight.groundColor.set('#4b8548');
       this.hemiLight.intensity = 1.15 * hemiBoost;
       this.rimLight.color.set('#e2e8f0');
       this.rimLight.intensity = 0.4;
@@ -491,7 +555,7 @@ export class RenderingSystem implements IRenderSystem {
       this.keyLight.intensity = 1.75;
       this.keyLight.position.set(34, 58, 40);
       this.hemiLight.color.set('#94a3b8');
-      this.hemiLight.groundColor.set('#1f3829');
+      this.hemiLight.groundColor.set('#3a6d42');
       this.hemiLight.intensity = 0.92 * hemiBoost;
       this.rimLight.color.set('#93c5fd');
       this.rimLight.intensity = 0.65;
@@ -506,7 +570,7 @@ export class RenderingSystem implements IRenderSystem {
       this.keyLight.intensity = 2.15;
       this.keyLight.position.set(40, 62, 46);
       this.hemiLight.color.set('#7aa7e8');
-      this.hemiLight.groundColor.set('#1e3d28');
+      this.hemiLight.groundColor.set('#3f7a46');
       this.hemiLight.intensity = 0.82 * hemiBoost;
       this.rimLight.color.set('#cfe4ff');
       this.rimLight.intensity = 0.78;
@@ -614,7 +678,7 @@ export class RenderingSystem implements IRenderSystem {
       this.ballMesh.quaternion.premultiply(_deltaQuat);
     }
 
-    this.ballShadow.position.set(bx, 0.022, bz);
+    this.ballShadow.position.set(bx, 0.032, bz);
     const altScale = Math.max(0.45, 1.0 - by * 0.09) * visScale;
     this.ballShadow.scale.setScalar(altScale);
     (this.ballShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.15, 0.62 - by * 0.08);
@@ -653,12 +717,12 @@ export class RenderingSystem implements IRenderSystem {
     const showIndicators = engine.config.mode !== 'attract' && !isReplay && engine.phase !== 'goal_scored';
     if (showIndicators && focusedPlayer) {
       this.p1Ring.visible = true;
-      this.p1Ring.position.set(focusedPlayer.pos.x, 0.036, focusedPlayer.pos.z);
+      this.p1Ring.position.set(focusedPlayer.pos.x, 0.044, focusedPlayer.pos.z);
       const ringMat = this.p1Ring.material as THREE.MeshBasicMaterial;
-      ringMat.color.set(focusedPlayer.hasBall ? '#b8f22d' : '#f8fafc');
+      ringMat.color.set(focusedPlayer.hasBall ? '#d9ff2e' : '#f8fafc');
       if (p1Power > 0.04) {
         this.p1PowerArc.visible = true;
-        this.p1PowerArc.position.set(focusedPlayer.pos.x, 0.038, focusedPlayer.pos.z);
+        this.p1PowerArc.position.set(focusedPlayer.pos.x, 0.048, focusedPlayer.pos.z);
         this.p1PowerArc.scale.setScalar(0.82 + p1Power * 0.45);
         (this.p1PowerArc.material as THREE.MeshBasicMaterial).color.set(p1Power > 0.82 ? '#ef4444' : p1Power > 0.45 ? '#f59e0b' : '#b8f22d');
       } else {
@@ -672,7 +736,7 @@ export class RenderingSystem implements IRenderSystem {
     const p2 = engine.p2Id ? engine.players.find((x) => x.id === engine.p2Id) : null;
     if (showIndicators && p2 && !p2.sentOff) {
       this.p2Ring.visible = true;
-      this.p2Ring.position.set(p2.pos.x, 0.036, p2.pos.z);
+      this.p2Ring.position.set(p2.pos.x, 0.044, p2.pos.z);
     } else {
       this.p2Ring.visible = false;
     }
@@ -682,7 +746,7 @@ export class RenderingSystem implements IRenderSystem {
       : null;
     if (passTarget && !passTarget.sentOff) {
       this.passTargetRing.visible = true;
-      this.passTargetRing.position.set(passTarget.pos.x, 0.032, passTarget.pos.z);
+      this.passTargetRing.position.set(passTarget.pos.x, 0.038, passTarget.pos.z);
     } else {
       this.passTargetRing.visible = false;
     }

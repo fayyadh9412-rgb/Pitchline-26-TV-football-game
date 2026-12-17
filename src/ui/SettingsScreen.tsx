@@ -107,7 +107,7 @@ export function SettingsScreen({
             />
             <SettingRow
               label="Smart Assist (Remote)"
-              hint="Auto-sprint in open space & assisted pass targeting"
+              hint="Auto-sprint, auto-aim pass & receiver collect, auto-aim shot at goal"
               value={settings.smartAssist ? 'On' : 'Off'}
               onClick={() => onUpdate({ smartAssist: !settings.smartAssist })}
             />
@@ -183,8 +183,8 @@ export function SettingsScreen({
               <div className="flex flex-col gap-2.5 text-xs">
                 {[
                   ['D-Pad (Up / Down / Left / Right)', 'Move player, aim passes & shots, aim set pieces, navigate menus'],
-                  ['Center / OK — Short Press (Attack)', 'Ground pass to smart-selected teammate along D-Pad direction'],
-                  ['Center / OK — Long Press (Attack)', 'Charged shot near goal, whipped cross out wide, or lofted long pass in own half'],
+                  ['Center / OK — Short Press (Attack)', 'Auto-aimed pass to the best open teammate (who runs onto the ball automatically)'],
+                  ['Center / OK — Long Press (Attack)', 'Auto-aimed shot at the open goal corner near goal, cross out wide, or lofted pass in own half'],
                   ['Center / OK — Short Press (Defense)', 'Switch to nearest goal-side defender (or call for pass in Player Career)'],
                   ['Center / OK — Hold (Defense)', 'Auto-chase the ball and take it from the opponent'],
                   ['Idle Auto-Play (3 seconds)', 'If no button is pressed for 3 seconds during play, AI takes over automatically until you press any button'],

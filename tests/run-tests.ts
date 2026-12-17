@@ -28,6 +28,7 @@ import {
   getNextUserTournamentMatch,
   recordTournamentUserResult,
 } from '../src/game/modes/TournamentManager.ts';
+import { buildPitchLinesGeometry } from '../src/game/rendering/StadiumBuilder.ts';
 import { SAVE_KEY, SaveSystem, StorageAdapter } from '../src/game/storage/SaveSystem.ts';
 import { CLUB_TEAMS, INTERNATIONAL_TEAMS } from '../src/game/teams.ts';
 import {
@@ -883,6 +884,194 @@ test('16. Hold OK on defense auto-chases, steals possession, and suppresses kick
   const attackHold = { ...neutral, actionDown: true, actionHoldTime: 0.65 };
   eng.advanceFrame(DT, attackHold, neutral);
   assert(eng.getDisplayPower(1, attackHold) > 0.5, 'Fresh hold OK while attacking with the ball must charge power');
+});
+
+// 17. Auto-aim passing chooses best open, unblocked, onside attacking teammate (with 360-degree fallback)
+test('17. Auto-aim passing avoids blocked/marked/offside teammates and falls back to best open option', () => {
+  const bc = new BallController();
+  const passer = createPlayerState(makeProfile('cm', 'CM', 84), 'home', 5, 'CM', 10, 0);
+  passer.facing = 0;
+  const blocked = createPlayerState(makeProfile('st_blk', 'ST', 84), 'home', 9, 'ST', 24, 0);
+  const offside = createPlayerState(makeProfile('st_off', 'ST', 84), 'home', 10, 'ST', 38, -2);
+  const openWing = createPlayerState(makeProfile('rw_open', 'RW', 84), 'home', 7, 'RW', 24, 11);
+  const keeper = createPlayerState(makeProfile('gk_h', 'GK', 80), 'home', 0, 'GK', -40, 0);
+  // Opponent directly in the passing lane to `blocked`, plus 2 defenders setting offside line at x=28
+  const oppBlocker = createPlayerState(makeProfile('cb1', 'CB', 80), 'away', 2, 'CB', 17, 0.2);
+  const oppLine = createPlayerState(makeProfile('cb2', 'CB', 80), 'away', 3, 'CB', 28, -4);
+  const oppGk = createPlayerState(makeProfile('gk_a', 'GK', 80), 'away', 0, 'GK', 49, 0);
+
+  const players = [passer, blocked, offside, openWing, keeper, oppBlocker, oppLine, oppGk];
+
+  // Neutral D-pad: must skip lane-blocked `blocked` and offside `offside`, and pick `openWing`
+  const neutralPick = bc.findBestPassTarget(passer, players, 0, 0, 48, 2.6, P, '11v11');
+  assertEqual(neutralPick?.id, openWing.id, `Neutral auto-aim pass should pick openWing, got ${neutralPick?.id}`);
+
+  // Holding D-pad straight right (blocked/offside lane) should still prefer `openWing` over running into blocker/offside
+  const rightPick = bc.findBestPassTarget(passer, players, 1, 0, 48, 2.6, P, '11v11');
+  assertEqual(rightPick?.id, openWing.id, `Aimed auto-aim pass should avoid blocked/offside and pick openWing, got ${rightPick?.id}`);
+
+  // 360-degree fallback: if user aims straight backward where only `openWing` is in front (no teammate behind except far GK),
+  // auto-aim still selects an open teammate instead of returning null and kicking into empty space.
+  const isolated = [passer, openWing, oppGk];
+  const fallbackPick = bc.findBestPassTarget(passer, isolated, -1, 0, 48, 2.6, P, '11v11');
+  assertEqual(fallbackPick?.id, openWing.id, 'When no teammate is in the aimed cone, auto-aim falls back to best open teammate');
+});
+
+// 18. Pass receiver automatically runs to intercept and collect the ball (both human-switched and AI-controlled)
+test('18. Pass receiver automatically intercepts and traps incoming pass without user steering', () => {
+  // Part A: standard match (P1 switches to receiver, user gives zero D-pad input after passing)
+  const eng = new MatchEngine(makeConfig({ format: '11v11' }));
+  const neutral = createNeutralInput();
+  eng.phase = 'playing';
+  const passer = eng.players.find((p) => p.team === 'home' && p.slotIndex === 4)!;
+  const receiver = eng.players.find((p) => p.team === 'home' && p.slotIndex === 9)!;
+  for (const p of eng.players) {
+    if (p.id !== passer.id && p.id !== receiver.id) {
+      p.pos.x = p.team === 'home' ? -42 : 44;
+      p.pos.z = (p.slotIndex - 5) * 4.5;
+      p.prevPos.x = p.pos.x;
+      p.prevPos.z = p.pos.z;
+    }
+  }
+  passer.pos.x = 0; passer.pos.z = 0; passer.prevPos.x = 0; passer.prevPos.z = 0; passer.facing = 0;
+  receiver.pos.x = 16; receiver.pos.z = 2; receiver.prevPos.x = 16; receiver.prevPos.z = 2;
+  receiver.vel.x = 2.0; receiver.vel.z = -1.5; // moving so pass is slightly led
+  eng.setControlled(1, passer);
+  eng.ballCtrl.attachToPlayer(eng.ball, passer, eng.players);
+
+  eng.fixedStep(DT, { ...neutral, moveX: 1, shortPressTriggered: true }, neutral);
+  assertEqual(eng.passReceiverId, receiver.id, 'Pass should register receiver as active passReceiverId');
+  assertEqual(eng.p1Id, receiver.id, 'P1 should stay switched onto the higher-index receiver without mid-tick bounce');
+
+  let receivedByTarget = false;
+  for (let i = 0; i < 120; i++) {
+    eng.fixedStep(DT, neutral, neutral);
+    if (eng.ball.ownerId === receiver.id && receiver.hasBall) {
+      receivedByTarget = true;
+      break;
+    }
+  }
+  assert(receivedByTarget, 'Human-switched receiver must automatically intercept and trap the pass with neutral input');
+
+  // Part B: player-locked mode (receiver stays AI-controlled and must still auto-collect a through ball)
+  const lockEng = new MatchEngine(makeConfig({ format: '11v11', playerLockedId: passer.id }));
+  lockEng.phase = 'playing';
+  const lp = lockEng.players.find((p) => p.team === 'home' && p.slotIndex === 4)!;
+  const lr = lockEng.players.find((p) => p.team === 'home' && p.slotIndex === 9)!;
+  for (const p of lockEng.players) {
+    if (p.id !== lp.id && p.id !== lr.id) {
+      p.pos.x = p.team === 'home' ? -42 : 44;
+      p.pos.z = (p.slotIndex - 5) * 4.5;
+      p.prevPos.x = p.pos.x;
+      p.prevPos.z = p.pos.z;
+    }
+  }
+  lp.pos.x = 0; lp.pos.z = 0; lp.prevPos.x = 0; lp.prevPos.z = 0; lp.facing = 0;
+  lr.pos.x = 15; lr.pos.z = 1; lr.prevPos.x = 15; lr.prevPos.z = 1;
+  lockEng.setControlled(1, lp);
+  lockEng.ballCtrl.attachToPlayer(lockEng.ball, lp, lockEng.players);
+
+  lockEng.fixedStep(DT, { ...neutral, moveX: 1, shortPressTriggered: true }, neutral);
+  let aiReceived = false;
+  for (let i = 0; i < 120; i++) {
+    lockEng.fixedStep(DT, neutral, neutral);
+    if (lockEng.ball.ownerId === lr.id && lr.hasBall) {
+      aiReceived = true;
+      break;
+    }
+  }
+  assert(aiReceived, 'AI-controlled receiver must automatically sprint to intercept and collect the pass');
+});
+
+// 19. Auto-aim shooting targets the open corner away from the GK and lands inside the goal frame across distances & powers
+test('19. Auto-aim shooting aims away from goalkeeper and lands on target across distances and powers', () => {
+  const bc = new BallController();
+  const physics = new PhysicsSystem();
+  const shooter = createPlayerState(makeProfile('st', 'ST', 82), 'home', 9, 'ST', P.halfLength - 18, 0);
+  const gkLeft = createPlayerState(makeProfile('gk', 'GK', 85), 'away', 0, 'GK', P.halfLength - 1.2, 1.8);
+  const gkRight = createPlayerState(makeProfile('gk2', 'GK', 85), 'away', 0, 'GK', P.halfLength - 1.2, -1.8);
+
+  // When GK stands at +Z, neutral auto-aim shot must aim toward -Z corner; vice versa for -Z
+  const b1 = createBall();
+  bc.attachToPlayer(b1, shooter);
+  bc.shoot(b1, shooter, P, 1, 0, 0.65, 'authentic', 1.0, true, [shooter, gkLeft]);
+  assert(b1.vel.z < -0.5, `Shot should aim toward -Z when GK is at +1.8 (vz=${b1.vel.z.toFixed(2)})`);
+
+  const b2 = createBall();
+  bc.attachToPlayer(b2, shooter);
+  bc.shoot(b2, shooter, P, 1, 0, 0.65, 'authentic', 1.0, true, [shooter, gkRight]);
+  assert(b2.vel.z > 0.5, `Shot should aim toward +Z when GK is at -1.8 (vz=${b2.vel.z.toFixed(2)})`);
+
+  // Verify real physics trajectory crosses the goal line strictly inside the goal mouth (no GK)
+  const cases: Array<[number, number, number]> = [
+    [10, 0, 0.25],
+    [12, 0, 0.35],
+    [12, 0, 1.0],
+    [22, -6, 0.65],
+    [22, 7, 1.0],
+    [32, 0, 0.75],
+    [32, -8, 1.0],
+    [38, 5, 1.0],
+  ];
+  for (const [dist, z, power] of cases) {
+    shooter.pos = { x: P.halfLength - dist, y: 0, z };
+    shooter.vel = { x: 0, y: 0, z: 0 };
+    const ball = createBall();
+    bc.attachToPlayer(ball, shooter);
+    bc.shoot(ball, shooter, P, 1, 0, power, 'authentic', 2.5, true, [shooter]);
+    let scored = false;
+    let crossZ = 0;
+    let crossY = 0;
+    let crossed = false;
+    for (let i = 0; i < 240; i++) {
+      const prevX = ball.pos.x;
+      physics.stepBall(ball, [], P, DT, false, {
+        onGoalCrossed: (side) => { if (side === 'away') scored = true; },
+      });
+      if (!crossed && prevX <= P.halfLength && ball.pos.x >= P.halfLength) {
+        crossed = true;
+        crossZ = ball.pos.z;
+        crossY = ball.pos.y;
+      }
+      if (scored) break;
+    }
+    assert(
+      scored,
+      `Auto-aim shot failed to score from dist=${dist}m z=${z} power=${power} (crossed=${crossed}, y=${crossY.toFixed(2)}, z=${crossZ.toFixed(2)})`,
+    );
+  }
+});
+
+// 20. 3D pitch lines geometry generates valid finite +Y triangles covering touchlines, center circle, and boxes
+test('20. buildPitchLinesGeometry produces valid upward-facing finite triangles across full pitch', () => {
+  const geo = buildPitchLinesGeometry(P, 0.25);
+  const pos = geo.getAttribute('position');
+  const norm = geo.getAttribute('normal');
+  assert(pos && pos.count > 200 && pos.count % 3 === 0, `Expected >200 vertices in pitch lines mesh, got ${pos?.count}`);
+  let minX = Infinity; let maxX = -Infinity; let minZ = Infinity; let maxZ = -Infinity;
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    assert(Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(z), 'Pitch line vertex must be finite');
+    assert(Math.abs(y) < 1e-6, 'Pitch line geometry lies flat at local y=0');
+    assert(norm.getY(i) === 1, 'Pitch line normal must point +Y');
+    if (x < minX) minX = x;
+    if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z;
+    if (z > maxZ) maxZ = z;
+  }
+  // Check CCW winding yields +Y cross product on every triangle
+  for (let i = 0; i < pos.count; i += 3) {
+    const ax = pos.getX(i); const az = pos.getZ(i);
+    const bx = pos.getX(i + 1); const bz = pos.getZ(i + 1);
+    const cx = pos.getX(i + 2); const cz = pos.getZ(i + 2);
+    const crossY = (bz - az) * (cx - ax) - (bx - ax) * (cz - az);
+    assert(crossY > 0, `Triangle ${i / 3} winding must face +Y (crossY=${crossY})`);
+  }
+  assert(minX <= -P.halfLength && maxX >= P.halfLength, `Lines must span full pitch X (${minX}..${maxX})`);
+  assert(minZ <= -P.halfWidth && maxZ >= P.halfWidth, `Lines must span full pitch Z (${minZ}..${maxZ})`);
+  geo.dispose();
 });
 
 console.log(`\nSummary: ${passed} passed, ${failed} failed\n`);

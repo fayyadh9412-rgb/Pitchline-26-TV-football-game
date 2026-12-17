@@ -82,7 +82,7 @@ export class Canvas3DFallback implements IRenderSystem {
     container.innerHTML = '';
     container.appendChild(this.canvas);
 
-    this.camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.5, 520);
+    this.camera = new THREE.PerspectiveCamera(36, 16 / 9, 1.2, 460);
     this.updateResolution();
   }
 
@@ -313,7 +313,7 @@ export class Canvas3DFallback implements IRenderSystem {
     const ctx = this.ctx;
 
     // Outer apron
-    const apronColor = this.weather === 'rainy' ? '#132a20' : this.weather === 'night' ? '#153125' : '#1f4934';
+    const apronColor = this.weather === 'rainy' ? '#2c6834' : this.weather === 'night' ? '#317638' : '#36823a';
     this.fillQuad(
       -hl - 28, -0.05, -hw - 26,
       hl + 28, -0.05, -hw - 26,
@@ -322,13 +322,14 @@ export class Canvas3DFallback implements IRenderSystem {
       apronColor,
     );
 
-    // Mowed grass stripes
+    // Mowed grass stripes (vibrant light stadium green)
     const stripes = 18;
     const sw = pitch.length / stripes;
-    const cEven = this.weather === 'rainy' ? '#245f2c' : this.weather === 'night' ? '#296d32' : this.weather === 'cloudy' ? '#2b7034' : '#2f7a38';
-    const cOdd = this.weather === 'rainy' ? '#2c7035' : this.weather === 'night' ? '#317e3b' : this.weather === 'cloudy' ? '#33803c' : '#378b40';
+    const cEven = this.weather === 'rainy' ? '#3f9c3d' : this.weather === 'night' ? '#46ad41' : this.weather === 'cloudy' ? '#49b243' : '#4db844';
+    const cOdd = this.weather === 'rainy' ? '#4dad49' : this.weather === 'night' ? '#56bf4d' : this.weather === 'cloudy' ? '#59c450' : '#5ec953';
+    const cBorder = this.weather === 'rainy' ? '#388b36' : this.weather === 'night' ? '#3f9a3a' : '#43a33b';
     // Base green border around field
-    this.fillQuad(-hl - 5, 0, -hw - 4, hl + 5, 0, -hw - 4, hl + 5, 0, hw + 4, -hl - 5, 0, hw + 4, cEven);
+    this.fillQuad(-hl - 5, 0, -hw - 4, hl + 5, 0, -hw - 4, hl + 5, 0, hw + 4, -hl - 5, 0, hw + 4, cBorder);
     for (let i = 0; i < stripes; i++) {
       const x0 = -hl + i * sw;
       const x1 = x0 + sw;
@@ -336,15 +337,16 @@ export class Canvas3DFallback implements IRenderSystem {
     }
 
     // Crisp chalk pitch markings
-    ctx.strokeStyle = 'rgba(246, 250, 248, 0.9)';
-    ctx.lineWidth = Math.max(1.2, this.cw * 0.0022);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.96)';
+    ctx.lineWidth = Math.max(1.8, this.cw * 0.0028);
     const yL = 0.02;
     this.strokeLine(-hl, yL, -hw, hl, yL, -hw);
     this.strokeLine(hl, yL, -hw, hl, yL, hw);
     this.strokeLine(hl, yL, hw, -hl, yL, hw);
     this.strokeLine(-hl, yL, hw, -hl, yL, -hw);
     this.strokeLine(0, yL, -hw, 0, yL, hw);
-    this.strokeGroundArc(0, 0, pitch.centerCircleRadius, 0, Math.PI * 2, 24, yL);
+    this.strokeGroundArc(0, 0, pitch.centerCircleRadius, 0, Math.PI * 2, 28, yL);
+    this.strokeGroundArc(0, 0, 0.36, 0, Math.PI * 2, 8, yL);
 
     for (const dir of [-1, 1]) {
       const gx = dir * hl;
@@ -368,6 +370,15 @@ export class Canvas3DFallback implements IRenderSystem {
         else this.strokeGroundArc(spotX, 0, pitch.centerCircleRadius, Math.PI - ang, Math.PI + ang, 10, yL);
       }
       this.strokeGroundArc(spotX, 0, 0.35, 0, Math.PI * 2, 6, yL);
+
+      const cr = 1.15;
+      if (dir === -1) {
+        this.strokeGroundArc(gx, -hw, cr, 0, Math.PI / 2, 6, yL);
+        this.strokeGroundArc(gx, hw, cr, -Math.PI / 2, 0, 6, yL);
+      } else {
+        this.strokeGroundArc(gx, -hw, cr, Math.PI / 2, Math.PI, 6, yL);
+        this.strokeGroundArc(gx, hw, cr, Math.PI, Math.PI * 1.5, 6, yL);
+      }
     }
 
     // Stadium stands (skip the stand behind the camera so it never obscures the view)
@@ -783,9 +794,9 @@ export class Canvas3DFallback implements IRenderSystem {
       ? engine.players.find((x) => x.id === engine.passTargetId)
       : null;
     if (passTarget && !passTarget.sentOff) {
-      ctx.strokeStyle = 'rgba(248, 250, 252, 0.55)';
-      ctx.lineWidth = 1.6;
-      this.strokeGroundArc(passTarget.pos.x, passTarget.pos.z, 0.62, 0, Math.PI * 2, 12, 0.03);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 2.2;
+      this.strokeGroundArc(passTarget.pos.x, passTarget.pos.z, 0.64, 0, Math.PI * 2, 14, 0.03);
     }
     const isSetPiece =
       engine.phase === 'kickoff' || engine.phase === 'throw_in' || engine.phase === 'goal_kick' ||

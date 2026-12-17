@@ -1,6 +1,7 @@
 import {
   BallState,
   GameplayPreset,
+  MatchFormat,
   PHYSICS_CONSTANTS,
   PitchDimensions,
   PlayerState,
@@ -93,22 +94,53 @@ export class BallController {
   }
 
   /**
-   * Smart teammate selection along the player's aim vector (essential for Mi TV Stick D-pad).
+   * Smart auto-aim teammate selector (essential for Mi TV Stick remote).
+   * Evaluates passing-lane clarity, marker openness, offside avoidance, attacking
+   * progression, and D-pad alignment. When a direction is held, strongly prioritizes
+   * teammates in that cone and falls back cleanly to the best open teammate anywhere
+   * in range rather than kicking into empty space.
    */
   public findBestPassTarget(
     passer: PlayerState,
     players: PlayerState[],
     aimX: number,
     aimZ: number,
-    maxRange = 46,
-    minRange = 2.8,
+    maxRange = 48,
+    minRange = 2.6,
+    pitch?: PitchDimensions,
+    format?: MatchFormat,
   ): PlayerState | null {
+    const attackDir = passer.team === 'home' ? 1 : -1;
     const aimLen = Math.hypot(aimX, aimZ);
-    const dxAim = aimLen > 0.15 ? aimX / aimLen : Math.cos(passer.facing);
-    const dzAim = aimLen > 0.15 ? aimZ / aimLen : Math.sin(passer.facing);
+    const userAiming = aimLen > 0.2;
+    const dxAim = userAiming ? aimX / aimLen : Math.cos(passer.facing);
+    const dzAim = userAiming ? aimZ / aimLen : Math.sin(passer.facing);
 
-    let best: PlayerState | null = null;
-    let bestScore = -Infinity;
+    // Compute offside line from the 2nd-last opposing player (only when 11v11 and >=2 opponents present)
+    let offsideLine = Infinity;
+    if (format !== '5v5') {
+      let max1 = -Infinity;
+      let max2 = -Infinity;
+      for (let i = 0; i < players.length; i++) {
+        const o = players[i];
+        if (o.team === passer.team || o.sentOff) continue;
+        const along = o.pos.x * attackDir;
+        if (along > max1) {
+          max2 = max1;
+          max1 = along;
+        } else if (along > max2) {
+          max2 = along;
+        }
+      }
+      if (max2 > -Infinity) {
+        offsideLine = Math.max(0, passer.pos.x * attackDir, max2);
+      }
+    }
+
+    let bestPrimary: PlayerState | null = null;
+    let bestPrimaryScore = -Infinity;
+    let bestFallback: PlayerState | null = null;
+    let bestFallbackScore = -Infinity;
 
     for (let i = 0; i < players.length; i++) {
       const t = players[i];
@@ -117,25 +149,75 @@ export class BallController {
       const vz = t.pos.z - passer.pos.z;
       const dist = Math.hypot(vx, vz);
       if (dist < minRange || dist > maxRange) continue;
-      const dot = (vx / dist) * dxAim + (vz / dist) * dzAim;
-      if (dot < 0.22) continue; // outside ~77 deg cone
 
-      // Favor alignment strongly, moderate distance, slight bonus for open teammates
-      const distScore = 1 - Math.abs(dist - 16) / maxRange;
-      let opponentPenalty = 0;
+      const invDist = 1 / dist;
+      const dot = (vx * invDist) * dxAim + (vz * invDist) * dzAim;
+
+      // Evaluate opponent marking & passing-lane interception risk
+      let minOppDist = Infinity;
+      let lanePenalty = 0;
+      const invDistSq = invDist * invDist;
       for (let j = 0; j < players.length; j++) {
         const opp = players[j];
         if (opp.team === passer.team || opp.sentOff) continue;
         const od = Math.hypot(opp.pos.x - t.pos.x, opp.pos.z - t.pos.z);
-        if (od < 3.2) opponentPenalty += (3.2 - od) * 0.18;
+        if (od < minOppDist) minOppDist = od;
+
+        const proj = ((opp.pos.x - passer.pos.x) * vx + (opp.pos.z - passer.pos.z) * vz) * invDistSq;
+        if (proj > 0.08 && proj < 0.94) {
+          const cx = passer.pos.x + vx * proj;
+          const cz = passer.pos.z + vz * proj;
+          const perp = Math.hypot(opp.pos.x - cx, opp.pos.z - cz);
+          if (perp < 2.2) {
+            lanePenalty += (2.2 - perp) * 1.15;
+            if (perp < 0.95) lanePenalty += 1.4;
+          }
+        }
       }
-      const score = dot * 2.4 + distScore * 0.55 - opponentPenalty;
-      if (score > bestScore) {
-        bestScore = score;
-        best = t;
+
+      const openScore =
+        minOppDist === Infinity
+          ? 0.45
+          : minOppDist < 1.8
+            ? -1.6
+            : minOppDist < 4.5
+              ? -(4.5 - minOppDist) * 0.42
+              : Math.min(0.85, (minOppDist - 4.5) * 0.14);
+
+      const forwardDelta = (t.pos.x - passer.pos.x) * attackDir;
+      const forwardScore = Math.max(-0.55, Math.min(1.35, forwardDelta / 22));
+      const attackBonus = pitch
+        ? Math.max(0, 1 - Math.hypot(attackDir * pitch.halfLength - t.pos.x, t.pos.z) / pitch.length) * 0.55
+        : (t.pos.x * attackDir > 0 ? 0.22 : 0);
+      const distScore = (1 - Math.abs(dist - 15) / maxRange) * 0.55;
+      const offsidePenalty = t.pos.x * attackDir > offsideLine + 0.15 ? -4.5 : 0;
+      const gkPenalty = t.role === 'GK' ? -2.4 : 0;
+
+      const posScore = forwardScore + attackBonus + distScore + openScore - lanePenalty + offsidePenalty + gkPenalty;
+
+      if (userAiming) {
+        if (dot >= 0.15) {
+          const score = dot * 2.1 + posScore;
+          if (score > bestPrimaryScore) {
+            bestPrimaryScore = score;
+            bestPrimary = t;
+          }
+        }
+        const fbScore = dot * 0.65 + posScore;
+        if (fbScore > bestFallbackScore) {
+          bestFallbackScore = fbScore;
+          bestFallback = t;
+        }
+      } else {
+        const score = posScore + dot * 0.35;
+        if (score > bestPrimaryScore) {
+          bestPrimaryScore = score;
+          bestPrimary = t;
+        }
       }
     }
-    return best;
+
+    return bestPrimary ?? bestFallback;
   }
 
   public groundPass(
@@ -148,11 +230,13 @@ export class BallController {
     simTime: number,
     smartAssist: boolean,
     explicitTarget?: PlayerState | null,
+    pitch?: PitchDimensions,
+    format?: MatchFormat,
   ): KickResult {
     const target = explicitTarget !== undefined
       ? explicitTarget
       : smartAssist
-        ? this.findBestPassTarget(passer, players, aimX, aimZ, 42)
+        ? this.findBestPassTarget(passer, players, aimX, aimZ, 48, 2.6, pitch, format)
         : null;
 
     let dirX = Math.cos(passer.facing);
@@ -160,11 +244,17 @@ export class BallController {
     let dist = 16;
 
     if (target) {
-      // Lead the receiver slightly based on their velocity
+      // Lead the receiver slightly based on their velocity, clamped strictly inside the pitch
       const rawDist = Math.hypot(target.pos.x - passer.pos.x, target.pos.z - passer.pos.z);
       const flightTime = Math.min(0.95, rawDist / 18);
-      const lx = target.pos.x + target.vel.x * flightTime * 0.45 - ball.pos.x;
-      const lz = target.pos.z + target.vel.z * flightTime * 0.45 - ball.pos.z;
+      let leadX = target.pos.x + target.vel.x * flightTime * 0.42;
+      let leadZ = target.pos.z + target.vel.z * flightTime * 0.42;
+      if (pitch) {
+        leadX = Math.max(-pitch.halfLength + 1.0, Math.min(pitch.halfLength - 1.0, leadX));
+        leadZ = Math.max(-pitch.halfWidth + 1.0, Math.min(pitch.halfWidth - 1.0, leadZ));
+      }
+      const lx = leadX - ball.pos.x;
+      const lz = leadZ - ball.pos.z;
       dist = Math.max(2, Math.hypot(lx, lz));
       dirX = lx / dist;
       dirZ = lz / dist;
@@ -176,9 +266,9 @@ export class BallController {
 
     const paceMult = preset === 'competitive' ? 1.12 : 1.0;
     const passSkill = 0.85 + (passer.profile.passing / 100) * 0.22;
-    const speed = Math.min(25.5, Math.max(10.5, (10.2 + dist * 0.48) * paceMult * passSkill));
+    const speed = Math.min(25.5, Math.max(10.5, (10.4 + dist * 0.48) * paceMult * passSkill));
 
-    this.applyKick(ball, passer, dirX, dirZ, speed, 0.35, 0, simTime, 'pass');
+    this.applyKick(ball, passer, dirX, dirZ, speed, 0.32, 0, simTime, 'pass');
     return { type: 'pass', power: Math.min(1, speed / 26), targetPlayerId: target?.id ?? null };
   }
 
@@ -190,8 +280,10 @@ export class BallController {
     aimZ: number,
     preset: GameplayPreset,
     simTime: number,
+    pitch?: PitchDimensions,
+    format?: MatchFormat,
   ): KickResult {
-    const target = this.findBestPassTarget(passer, players, aimX, aimZ, 48, 4);
+    const target = this.findBestPassTarget(passer, players, aimX, aimZ, 50, 4, pitch, format);
     const attackDir = passer.team === 'home' ? 1 : -1;
     let dirX = Math.hypot(aimX, aimZ) > 0.15 ? aimX : attackDir;
     let dirZ = Math.hypot(aimX, aimZ) > 0.15 ? aimZ : 0;
@@ -201,8 +293,14 @@ export class BallController {
     let dist = 24;
 
     if (target) {
-      const lx = target.pos.x + (target.vel.x * 0.95 + attackDir * 4.5) - ball.pos.x;
-      const lz = target.pos.z + target.vel.z * 0.65 - ball.pos.z;
+      let leadX = target.pos.x + (target.vel.x * 0.9 + attackDir * 4.2);
+      let leadZ = target.pos.z + target.vel.z * 0.6;
+      if (pitch) {
+        leadX = Math.max(-pitch.halfLength + 1.5, Math.min(pitch.halfLength - 1.5, leadX));
+        leadZ = Math.max(-pitch.halfWidth + 1.2, Math.min(pitch.halfWidth - 1.2, leadZ));
+      }
+      const lx = leadX - ball.pos.x;
+      const lz = leadZ - ball.pos.z;
       dist = Math.max(4, Math.hypot(lx, lz));
       dirX = lx / dist;
       dirZ = lz / dist;
@@ -210,7 +308,7 @@ export class BallController {
 
     const paceMult = preset === 'competitive' ? 1.1 : 1.0;
     const speed = Math.min(27, Math.max(13, (12 + dist * 0.45) * paceMult));
-    this.applyKick(ball, passer, dirX, dirZ, speed, 0.5, 0, simTime, 'pass');
+    this.applyKick(ball, passer, dirX, dirZ, speed, 0.48, 0, simTime, 'pass');
     return { type: 'through', power: Math.min(1, speed / 27), targetPlayerId: target?.id ?? null };
   }
 
@@ -223,6 +321,7 @@ export class BallController {
     aimZ: number,
     power: number,
     simTime: number,
+    format?: MatchFormat,
   ): KickResult {
     const attackDir = passer.team === 'home' ? 1 : -1;
     const isWideCross =
@@ -250,11 +349,11 @@ export class BallController {
       dirZ = lz / dist;
       targetId = striker?.id ?? null;
     } else {
-      const target = this.findBestPassTarget(passer, players, aimX, aimZ, 56, 8);
+      const target = this.findBestPassTarget(passer, players, aimX, aimZ, 58, 7, pitch, format);
       if (target) {
-        const lx = target.pos.x + target.vel.x * 0.7 - ball.pos.x;
-        const lz = target.pos.z + target.vel.z * 0.7 - ball.pos.z;
-        dist = Math.max(8, Math.hypot(lx, lz));
+        const lx = Math.max(-pitch.halfLength + 1.2, Math.min(pitch.halfLength - 1.2, target.pos.x + target.vel.x * 0.65)) - ball.pos.x;
+        const lz = Math.max(-pitch.halfWidth + 1.2, Math.min(pitch.halfWidth - 1.2, target.pos.z + target.vel.z * 0.65)) - ball.pos.z;
+        dist = Math.max(7, Math.hypot(lx, lz));
         dirX = lx / dist;
         dirZ = lz / dist;
         targetId = target.id;
@@ -282,59 +381,111 @@ export class BallController {
     preset: GameplayPreset,
     simTime: number,
     smartAssist: boolean,
+    players?: PlayerState[],
   ): KickResult {
     const clampedPower = Math.max(0.18, Math.min(1, power));
     const attackDir = shooter.team === 'home' ? 1 : -1;
     const goalX = attackDir * pitch.halfLength;
-
-    // Assisted aim maps D-pad vertical input cleanly across the goal mouth
-    let targetZ = 0;
+    const shootSkill = shooter.profile.shooting / 100;
+    const safeHalf = Math.max(0.8, pitch.goalHalfWidth - ball.radius - pitch.postRadius - 0.42);
     const aimLen = Math.hypot(aimX, aimZ);
+
+    let targetZ = 0;
     if (smartAssist || aimLen < 0.2) {
-      const cornerSpread = pitch.goalHalfWidth * 0.84;
-      if (Math.abs(aimZ) > 0.12) {
-        targetZ = Math.sign(aimZ) * cornerSpread * Math.min(1, Math.abs(aimZ));
+      // Auto-aim cleanly into the goal: respect strong D-pad up/down corner preference,
+      // otherwise pick the more open corner away from the opposing goalkeeper (or far post).
+      if (Math.abs(aimZ) > 0.32) {
+        targetZ = Math.sign(aimZ) * safeHalf * Math.min(0.92, 0.45 + Math.abs(aimZ) * 0.48);
       } else {
-        // Slight preference away from center
-        targetZ = shooter.pos.z >= 0 ? -cornerSpread * 0.55 : cornerSpread * 0.55;
+        const oppGK = players?.find((p) => p.team !== shooter.team && p.role === 'GK' && !p.sentOff);
+        if (oppGK && Math.abs(oppGK.pos.z) > 0.35) {
+          targetZ = (oppGK.pos.z > 0 ? -1 : 1) * safeHalf * 0.78;
+        } else {
+          targetZ = (shooter.pos.z >= 0 ? -1 : 1) * safeHalf * 0.62;
+        }
       }
+
+      // Subtle skill-based placement variation clamped strictly inside the goal posts
+      const fatiguePenalty = shooter.stamina < 30 ? (30 - shooter.stamina) * 0.012 : 0;
+      const maxSpread = ((1.02 - shootSkill) * 0.45 + fatiguePenalty) * (preset === 'authentic' ? 1.0 : 0.65);
+      const deterministicJitter = Math.sin(simTime * 37.3 + shooter.pos.x * 5.1) * maxSpread;
+      targetZ = Math.max(-safeHalf, Math.min(safeHalf, targetZ + deterministicJitter));
     } else {
       // Manual/semi-assisted ray toward goal line
-      const dx = aimX / aimLen;
-      const dz = aimZ / aimLen;
-      if (dx * attackDir > 0.15) {
-        const t = (goalX - ball.pos.x) / dx;
-        targetZ = ball.pos.z + dz * t;
+      const dxRay = aimX / aimLen;
+      const dzRay = aimZ / aimLen;
+      if (dxRay * attackDir > 0.15) {
+        const t = (goalX - ball.pos.x) / dxRay;
+        targetZ = ball.pos.z + dzRay * t;
       } else {
-        targetZ = Math.sign(dz) * pitch.goalHalfWidth * 1.1;
+        targetZ = Math.sign(dzRay) * pitch.goalHalfWidth * 1.1;
       }
+      const errorScale = preset === 'authentic' ? 1.1 : 0.65;
+      const overPowerPenalty = clampedPower > 0.88 ? (clampedPower - 0.88) * 14 : 0;
+      const fatiguePenalty = shooter.stamina < 30 ? (30 - shooter.stamina) * 0.025 : 0;
+      const maxSpread = ((1.05 - shootSkill) * 1.9 + overPowerPenalty + fatiguePenalty) * errorScale;
+      targetZ += Math.sin(simTime * 37.3 + shooter.pos.x * 5.1) * maxSpread;
     }
 
-    // Subtle human inaccuracy scaled by shooting stat & over-powering
-    const shootSkill = shooter.profile.shooting / 100;
-    const errorScale = preset === 'authentic' ? 1.1 : 0.65;
-    const overPowerPenalty = clampedPower > 0.88 ? (clampedPower - 0.88) * 14 : 0;
-    const fatiguePenalty = shooter.stamina < 30 ? (30 - shooter.stamina) * 0.025 : 0;
-    const maxSpread = ((1.05 - shootSkill) * 1.9 + overPowerPenalty + fatiguePenalty) * errorScale;
-    const deterministicJitter = Math.sin(simTime * 37.3 + shooter.pos.x * 5.1) * maxSpread;
-    targetZ += deterministicJitter;
+    const powerMult = (preset === 'competitive' ? 1.07 : 1.0) * (0.9 + shootSkill * 0.18);
+    const speed = Math.min(C.MAX_BALL_SPEED - 1.5, (20.5 + clampedPower * 14.5) * powerMult);
 
-    const dx = goalX - ball.pos.x;
-    const dz = targetZ - ball.pos.z;
-    const dist = Math.max(1.5, Math.hypot(dx, dz));
+    // Subtle inward Magnus curl on angled shots (kept modest on smartAssist so curve doesn't bend wide)
+    const curve = smartAssist
+      ? -Math.sign(shooter.pos.z || 1) * attackDir * (4.5 + clampedPower * 4.5)
+      : -Math.sign(shooter.pos.z || 1) * attackDir * (10 + clampedPower * 14);
+
+    // Estimate flight time under PhysicsSystem's quadratic air drag from exact launch position
+    const approxDx = goalX - shooter.pos.x;
+    const approxDz = targetZ - shooter.pos.z;
+    const approxDist = Math.max(1.5, Math.hypot(approxDx, approxDz));
+    const launchOffset = C.PLAYER_RADIUS + ball.radius + 0.12;
+    const flightDist = Math.max(0.8, approxDist - launchOffset);
+    const area = Math.PI * ball.radius * ball.radius;
+    const kDrag = (0.5 * C.AIR_DENSITY * C.DRAG_COEFF * area) / C.BALL_MASS;
+    const tFlight = kDrag > 1e-6
+      ? Math.max(0.08, Math.min(2.2, (Math.exp(Math.min(1.6, kDrag * flightDist)) - 1) / (kDrag * speed)))
+      : Math.max(0.08, flightDist / speed);
+
+    // Compensate horizontal aim slightly for Magnus curl so smart-assisted shots stay strictly on target
+    let aimTargetZ = targetZ;
+    const magnusK = (C.MAGNUS_COEFF / C.BALL_MASS) * 18;
+    const avgSpinFactor = Math.exp(-0.22 * tFlight);
+    const avgSpeed = flightDist / tFlight;
+    if (smartAssist) {
+      const avgVx = (approxDx / approxDist) * avgSpeed;
+      const curlAccelZ = -magnusK * (curve * avgSpinFactor) * avgVx;
+      const driftZ = 0.5 * curlAccelZ * tFlight * tFlight;
+      aimTargetZ = targetZ - driftZ;
+    }
+
+    const startX = shooter.pos.x + (approxDx / approxDist) * launchOffset;
+    const startZ = shooter.pos.z + (approxDz / approxDist) * launchOffset;
+    const dx = goalX - startX;
+    const dz = aimTargetZ - startZ;
+    const dist = Math.max(1.2, Math.hypot(dx, dz));
     const dirX = dx / dist;
     const dirZ = dz / dist;
 
-    const powerMult = (preset === 'competitive' ? 1.07 : 1.0) * (0.86 + shootSkill * 0.2);
-    const speed = Math.min(C.MAX_BALL_SPEED - 1.5, (18.5 + clampedPower * 16.5) * powerMult);
-
-    // Elevation scales with power and distance so low-power stays driven, high-power rises toward top corners
-    const distLift = Math.min(2.6, dist * 0.065);
-    const powerLift = 1.6 + clampedPower * 5.4 + (clampedPower > 0.9 ? (clampedPower - 0.9) * 16 : 0);
-    const vy = Math.min(11.8, distLift + powerLift * 0.72);
-
-    // Magnus curl: finesse inward from angled shots
-    const curve = -Math.sign(shooter.pos.z || 1) * attackDir * (10 + clampedPower * 14);
+    let vy: number;
+    if (smartAssist) {
+      // Physically solve vy so low power stays driven and full power rises cleanly beneath the crossbar
+      const maxSafeY = Math.max(0.85, pitch.goalHeight - ball.radius - pitch.postRadius - 0.58);
+      const targetY = Math.max(0.36, Math.min(maxSafeY, 0.36 + clampedPower * (maxSafeY - 0.36)));
+      const startY = Math.max(C.BALL_RADIUS, ball.pos.y);
+      const dragComp = 1 + 0.12 * kDrag * speed * tFlight;
+      let rawVy = ((targetY - startY) / tFlight + 0.5 * C.GRAVITY * tFlight) * dragComp;
+      // Subtract slight vertical lift caused by applyKick's backspin when rawVy > 2.5
+      if (rawVy > 2.5) {
+        const liftAccel = magnusK * 0.45 * (7 * avgSpinFactor) * avgSpeed;
+        rawVy = Math.max(2.55, rawVy - 0.5 * liftAccel * tFlight);
+      }
+      vy = Math.max(0.45, Math.min(11.8, rawVy));
+    } else {
+      const distLift = Math.min(2.6, dist * 0.065);
+      const powerLift = 1.6 + clampedPower * 5.4 + (clampedPower > 0.9 ? (clampedPower - 0.9) * 16 : 0);
+      vy = Math.min(11.8, distLift + powerLift * 0.72);
+    }
 
     this.applyKick(ball, shooter, dirX, dirZ, speed, vy, curve, simTime, 'kick');
     return { type: 'shot', power: clampedPower, targetPlayerId: null };
@@ -342,7 +493,7 @@ export class BallController {
 
   /**
    * Contextual long-press resolver for the single Center/OK button on the Mi TV Stick remote.
-   * - Inside or near attacking third: charged shot toward goal.
+   * - Inside or near attacking third: charged shot auto-aimed toward goal.
    * - Wide in attacking half: whipped cross into the box.
    * - Own half / deep midfield: lofted long pass or clearance.
    */
@@ -357,24 +508,25 @@ export class BallController {
     preset: GameplayPreset,
     simTime: number,
     smartAssist: boolean,
+    format?: MatchFormat,
   ): KickResult {
     const attackDir = player.team === 'home' ? 1 : -1;
     const goalX = attackDir * pitch.halfLength;
     const distToGoal = Math.hypot(goalX - player.pos.x, player.pos.z);
-    const maxShotDist = pitch.length * 0.36; // ~37m on 11v11, ~21m on 5v5
+    const maxShotDist = pitch.length * 0.40; // ~42m on 11v11, ~23m on 5v5
     const inAttackingHalf = player.pos.x * attackDir > -2;
-    const isVeryWide = Math.abs(player.pos.z) > pitch.halfWidth * 0.62 && Math.abs(goalX - player.pos.x) < pitch.penaltyLength * 1.15;
+    const isVeryWide = Math.abs(player.pos.z) > pitch.halfWidth * 0.66 && Math.abs(goalX - player.pos.x) < pitch.penaltyLength;
 
     if (player.role === 'GK') {
-      return this.loftedPassOrCross(ball, player, players, pitch, attackDir, aimZ * 0.5, Math.max(0.55, power), simTime);
+      return this.loftedPassOrCross(ball, player, players, pitch, attackDir, aimZ * 0.5, Math.max(0.55, power), simTime, format);
     }
     if (isVeryWide && distToGoal > pitch.goalHalfWidth * 2.5) {
-      return this.loftedPassOrCross(ball, player, players, pitch, aimX, aimZ, power, simTime);
+      return this.loftedPassOrCross(ball, player, players, pitch, aimX, aimZ, power, simTime, format);
     }
     if (inAttackingHalf && distToGoal <= maxShotDist) {
-      return this.shoot(ball, player, pitch, aimX, aimZ, power, preset, simTime, smartAssist);
+      return this.shoot(ball, player, pitch, aimX, aimZ, power, preset, simTime, smartAssist, players);
     }
-    return this.loftedPassOrCross(ball, player, players, pitch, aimX, aimZ, power, simTime);
+    return this.loftedPassOrCross(ball, player, players, pitch, aimX, aimZ, power, simTime, format);
   }
 
   public applyKick(

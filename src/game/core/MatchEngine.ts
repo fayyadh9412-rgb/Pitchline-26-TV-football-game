@@ -89,6 +89,8 @@ export class MatchEngine {
   public activeCamera: CameraMode = 'broadcast';
   public qualityAIIntervalScale = 1.0;
   public passTargetId: string | null = null;
+  public passReceiverId: string | null = null;
+  private passReceiverTimer = 0;
 
   // Tracks whether an active OK-button hold began while defending (and whether it already won the ball)
   private prevActionDown: [boolean, boolean] = [false, false];
@@ -191,6 +193,8 @@ export class MatchEngine {
     this.lastShotTeam = null;
     this.lastPassTeam = null;
     this.passTargetId = null;
+    this.passReceiverId = null;
+    this.passReceiverTimer = 0;
     this.resetHoldStates();
     this.restartTeam = team;
     this.setPieceSpot = { x: 0, z: 0 };
@@ -560,7 +564,7 @@ export class MatchEngine {
 
       if (this.phase === 'kickoff') {
         let koTarget = effectiveHuman && Math.hypot(input.moveX, input.moveZ) > 0.25
-          ? this.ballCtrl.findBestPassTarget(taker, this.players, aimX, aimZ, 42)
+          ? this.ballCtrl.findBestPassTarget(taker, this.players, aimX, aimZ, 42, 2.6, this.pitch, '5v5')
           : null;
         if (!koTarget) {
           let bestD = Infinity;
@@ -572,7 +576,7 @@ export class MatchEngine {
             }
           }
         }
-        const res = this.ballCtrl.groundPass(this.ball, taker, this.players, aimX, aimZ, this.config.preset, this.simTime, true, koTarget);
+        const res = this.ballCtrl.groundPass(this.ball, taker, this.players, aimX, aimZ, this.config.preset, this.simTime, true, koTarget, this.pitch, this.config.format);
         this.onPassFired(taker, res.targetPlayerId);
         this.pushAudio('pass', 0.7);
       } else if (this.phase === 'throw_in') {
@@ -589,8 +593,8 @@ export class MatchEngine {
         this.pushAudio('pass', 0.5);
       } else if (this.phase === 'goal_kick') {
         if (input.shortPressTriggered && effectiveHuman) {
-          const target = this.ballCtrl.findBestPassTarget(taker, this.players, aimX, aimZ, 42, 6.5);
-          const res = this.ballCtrl.groundPass(this.ball, taker, this.players, aimX, aimZ, this.config.preset, this.simTime, true, target);
+          const target = this.ballCtrl.findBestPassTarget(taker, this.players, aimX, aimZ, 46, 6.5, this.pitch, '5v5');
+          const res = this.ballCtrl.groundPass(this.ball, taker, this.players, aimX, aimZ, this.config.preset, this.simTime, true, target, this.pitch, this.config.format);
           this.ball.pickupCooldown = 0.35;
           this.onPassFired(taker, res.targetPlayerId);
         } else {
@@ -625,17 +629,17 @@ export class MatchEngine {
       } else if (this.phase === 'free_kick') {
         const distGoal = Math.hypot(attackDir * this.pitch.halfLength - this.ball.pos.x, this.ball.pos.z);
         if (((effectiveHuman && input.longPressReleased) || (!effectiveHuman && distGoal < 30)) && distGoal < 36) {
-          this.ballCtrl.shoot(this.ball, taker, this.pitch, aimX, aimZ, power, this.config.preset, this.simTime, true);
+          this.ballCtrl.shoot(this.ball, taker, this.pitch, aimX, aimZ, power, this.config.preset, this.simTime, true, this.players);
           this.recordShot(team);
           this.pushAudio('kick', 1);
         } else {
-          const res = this.ballCtrl.groundPass(this.ball, taker, this.players, aimX, aimZ, this.config.preset, this.simTime, true);
+          const res = this.ballCtrl.groundPass(this.ball, taker, this.players, aimX, aimZ, this.config.preset, this.simTime, true, undefined, this.pitch, this.config.format);
           this.onPassFired(taker, res.targetPlayerId);
           this.pushAudio('pass', 0.8);
         }
       } else if (wasPenalty) {
         const penAimZ = effectiveHuman ? Math.sin(this.setPieceAimAngle) * 1.5 : (Math.sin(this.simTime * 17) > 0 ? 0.7 : -0.7);
-        this.ballCtrl.shoot(this.ball, taker, this.pitch, attackDir, penAimZ, effectiveHuman ? power : 0.65, this.config.preset, this.simTime, true);
+        this.ballCtrl.shoot(this.ball, taker, this.pitch, attackDir, penAimZ, effectiveHuman ? power : 0.65, this.config.preset, this.simTime, true, this.players);
         this.recordShot(team);
         this.pushAudio('whistle_short', 0.6);
         this.pushAudio('kick', 1.0);
@@ -699,6 +703,18 @@ export class MatchEngine {
     }
 
     const owner = this.ball.ownerId ? this.players.find((p) => p.id === this.ball.ownerId) ?? null : null;
+    if (this.passReceiverId) {
+      if (owner !== null) {
+        this.passReceiverId = null;
+        this.passReceiverTimer = 0;
+      } else {
+        this.passReceiverTimer -= dt;
+        if (this.passReceiverTimer <= 0) {
+          this.passReceiverId = null;
+          this.passReceiverTimer = 0;
+        }
+      }
+    }
     const possessionTeam: TeamSide | null = owner ? owner.team : null;
     if (possessionTeam === 'home') this.statsHome.possessionTicks++;
     else if (possessionTeam === 'away') this.statsAway.possessionTicks++;
@@ -712,6 +728,8 @@ export class MatchEngine {
     const awayChaser2 = this.ai.findClosestChaserId(this.players, 'away', this.ball, awayChaser1 ?? undefined);
 
     // Update every player (human-controlled, GK AI, or outfield AI)
+    const startP1Id = this.p1Id;
+    const startP2Id = this.p2Id;
     for (let i = 0; i < this.players.length; i++) {
       const p = this.players[i];
       if (p.sentOff) continue;
@@ -723,7 +741,11 @@ export class MatchEngine {
         (p.isControlledBy === 2 && this.p2AiTakeover);
 
       if ((p.isControlledBy === 1 || p.isControlledBy === 2) && !aiTakeover) {
-        const inp = p.isControlledBy === 1 ? inputP1 : inputP2;
+        const rawInp = p.isControlledBy === 1 ? inputP1 : inputP2;
+        const switchedMidTick = p.isControlledBy === 1 ? p.id !== startP1Id : p.id !== startP2Id;
+        const inp = switchedMidTick
+          ? { ...rawInp, shortPressTriggered: false, longPressReleased: false, throughBallTriggered: false, loftPassTriggered: false }
+          : rawInp;
         this.stepHumanPlayer(p, inp, dt, possessionTeam, owner);
       } else {
         this.stepAIPlayer(p, dt, possessionTeam, c1, c2);
@@ -738,7 +760,9 @@ export class MatchEngine {
     // Update pass target indicator reticle for P1 (hidden during idle AI takeover)
     const p1 = this.p1Id ? this.players.find((p) => p.id === this.p1Id) ?? null : null;
     if (!this.p1AiTakeover && p1 && p1.hasBall) {
-      const target = this.ballCtrl.findBestPassTarget(p1, this.players, inputP1.moveX, inputP1.moveZ);
+      const target = this.ballCtrl.findBestPassTarget(
+        p1, this.players, inputP1.moveX, inputP1.moveZ, 48, 2.6, this.pitch, this.config.format,
+      );
       this.passTargetId = target?.id ?? null;
     } else {
       this.passTargetId = null;
@@ -816,7 +840,7 @@ export class MatchEngine {
         const flankZ = Math.sin(this.simTime * 5) >= 0 ? 0.32 : -0.32;
         this.ball.pos.y = 0.9;
         const res = this.ballCtrl.loftedPassOrCross(
-          this.ball, p, this.players, this.pitch, attackDir, flankZ, 0.72, this.simTime,
+          this.ball, p, this.players, this.pitch, attackDir, flankZ, 0.72, this.simTime, this.config.format,
         );
         this.ball.pickupCooldown = 0.35;
         this.onPassFired(p, res.targetPlayerId);
@@ -824,6 +848,18 @@ export class MatchEngine {
       } else {
         this.playerCtrl.stepPlayer(p, dec.moveX, dec.moveZ, dec.sprint, this.config.preset, dt, this.isWet());
       }
+      return;
+    }
+
+    // Intended pass receiver immediately sprints to intercept and collect the ball (bypassing AI think delay)
+    if (this.isActivePassReceiver(p)) {
+      const target = this.computeInterceptPoint(p);
+      const dx = target.x - p.pos.x;
+      const dz = target.z - p.pos.z;
+      const dist = Math.hypot(dx, dz);
+      const mx = dist > 0.08 ? dx / dist : 0;
+      const mz = dist > 0.08 ? dz / dist : 0;
+      this.playerCtrl.stepPlayer(p, mx, mz, dist > 1.0 && p.stamina > 10, this.config.preset, dt, this.isWet());
       return;
     }
 
@@ -836,20 +872,20 @@ export class MatchEngine {
 
     if (p.hasBall && p.kickCooldown <= 0) {
       if (signal.shoot) {
-        this.ballCtrl.shoot(this.ball, p, this.pitch, signal.aimX, signal.aimZ, signal.shotPower, this.config.preset, this.simTime, true);
+        this.ballCtrl.shoot(this.ball, p, this.pitch, signal.aimX, signal.aimZ, signal.shotPower, this.config.preset, this.simTime, true, this.players);
         this.recordShot(p.team);
         this.rules.clearOffside();
         this.pushAudio('kick', 0.95);
       } else if (signal.loft) {
-        const res = this.ballCtrl.loftedPassOrCross(this.ball, p, this.players, this.pitch, signal.aimX, signal.aimZ, signal.shotPower, this.simTime);
+        const res = this.ballCtrl.loftedPassOrCross(this.ball, p, this.players, this.pitch, signal.aimX, signal.aimZ, signal.shotPower, this.simTime, this.config.format);
         this.onPassFired(p, res.targetPlayerId);
         this.pushAudio('kick', 0.75);
       } else if (signal.through) {
-        const res = this.ballCtrl.throughBall(this.ball, p, this.players, signal.aimX, signal.aimZ, this.config.preset, this.simTime);
+        const res = this.ballCtrl.throughBall(this.ball, p, this.players, signal.aimX, signal.aimZ, this.config.preset, this.simTime, this.pitch, this.config.format);
         this.onPassFired(p, res.targetPlayerId);
         this.pushAudio('pass', 0.8);
       } else if (signal.pass) {
-        const res = this.ballCtrl.groundPass(this.ball, p, this.players, signal.aimX, signal.aimZ, this.config.preset, this.simTime, true);
+        const res = this.ballCtrl.groundPass(this.ball, p, this.players, signal.aimX, signal.aimZ, this.config.preset, this.simTime, true, undefined, this.pitch, this.config.format);
         this.onPassFired(p, res.targetPlayerId);
         this.pushAudio('pass', 0.65);
       }
@@ -920,6 +956,25 @@ export class MatchEngine {
         moveZ = 0;
       }
       sprint = p.stamina > 12;
+    } else if (this.smartAssist && this.isActivePassReceiver(p)) {
+      // Automatically guide the receiving teammate to intercept & collect the incoming pass
+      // unless the player intentionally pushes strongly in the opposite direction to cancel.
+      const target = this.computeInterceptPoint(p);
+      const dx = target.x - p.pos.x;
+      const dz = target.z - p.pos.z;
+      const dist = Math.hypot(dx, dz);
+      const ix = dist > 0.08 ? dx / dist : 0;
+      const iz = dist > 0.08 ? dz / dist : 0;
+      const moveMag = Math.hypot(moveX, moveZ);
+      const sincePass = this.simTime - this.lastPassTime;
+      if (sincePass > 0.45 && dist > 1.8 && moveMag > 0.7 && (moveX * ix + moveZ * iz) / moveMag < -0.72) {
+        this.passReceiverId = null;
+        this.passReceiverTimer = 0;
+      } else {
+        moveX = ix;
+        moveZ = iz;
+        sprint = sprint || (dist > 1.0 && p.stamina > 10);
+      }
     } else {
       // Smart Assist auto-sprints when chasing a loose ball or running into open space on the Mi TV Stick remote
       const moveMag = Math.hypot(moveX, moveZ);
@@ -957,23 +1012,23 @@ export class MatchEngine {
     // GK holding ball: pressing OK distributes
     if (p.hasBall && p.kickCooldown <= 0) {
       if (inp.shortPressTriggered && !suppressReleaseKick) {
-        const res = this.ballCtrl.groundPass(this.ball, p, this.players, inp.moveX, inp.moveZ, this.config.preset, this.simTime, this.smartAssist);
+        const res = this.ballCtrl.groundPass(this.ball, p, this.players, inp.moveX, inp.moveZ, this.config.preset, this.simTime, this.smartAssist, undefined, this.pitch, this.config.format);
         this.onPassFired(p, res.targetPlayerId);
         this.pushAudio('pass', 0.75);
       } else if (inp.throughBallTriggered) {
-        const res = this.ballCtrl.throughBall(this.ball, p, this.players, inp.moveX, inp.moveZ, this.config.preset, this.simTime);
+        const res = this.ballCtrl.throughBall(this.ball, p, this.players, inp.moveX, inp.moveZ, this.config.preset, this.simTime, this.pitch, this.config.format);
         this.onPassFired(p, res.targetPlayerId);
         this.pushAudio('pass', 0.85);
       } else if (inp.loftPassTriggered) {
         if (p.role === 'GK') this.ball.pos.y = Math.max(this.ball.pos.y, 0.85);
-        const res = this.ballCtrl.loftedPassOrCross(this.ball, p, this.players, this.pitch, inp.moveX, inp.moveZ, 0.65, this.simTime);
+        const res = this.ballCtrl.loftedPassOrCross(this.ball, p, this.players, this.pitch, inp.moveX, inp.moveZ, 0.65, this.simTime, this.config.format);
         this.onPassFired(p, res.targetPlayerId);
         this.pushAudio('kick', 0.8);
       } else if (inp.longPressReleased && !suppressReleaseKick) {
         if (p.role === 'GK') this.ball.pos.y = Math.max(this.ball.pos.y, 0.85);
         const res = this.ballCtrl.contextualLongPress(
           this.ball, p, this.players, this.pitch, inp.moveX, inp.moveZ,
-          inp.longPressPower, this.config.preset, this.simTime, this.smartAssist,
+          inp.longPressPower, this.config.preset, this.simTime, this.smartAssist, this.config.format,
         );
         if (res.type === 'shot') {
           this.recordShot(p.team);
@@ -996,7 +1051,7 @@ export class MatchEngine {
           // In Player Career, request a pass from AI teammate
           const mateOwner = this.ball.ownerId ? this.players.find((x) => x.id === this.ball.ownerId) : null;
           if (mateOwner && mateOwner.team === p.team && mateOwner.kickCooldown <= 0) {
-            const res = this.ballCtrl.groundPass(this.ball, mateOwner, this.players, p.pos.x - mateOwner.pos.x, p.pos.z - mateOwner.pos.z, this.config.preset, this.simTime, true, p);
+            const res = this.ballCtrl.groundPass(this.ball, mateOwner, this.players, p.pos.x - mateOwner.pos.x, p.pos.z - mateOwner.pos.z, this.config.preset, this.simTime, true, p, this.pitch, this.config.format);
             this.onPassFired(mateOwner, res.targetPlayerId);
             this.pushAudio('pass', 0.7);
           }
@@ -1027,6 +1082,45 @@ export class MatchEngine {
       if (d < 4.5 && (dx * fx + dz * fz) / Math.max(0.1, d) > 0.45) return false;
     }
     return true;
+  }
+
+  private isActivePassReceiver(p: PlayerState): boolean {
+    return (
+      this.passReceiverId === p.id &&
+      this.passReceiverTimer > 0 &&
+      this.ball.ownerId === null &&
+      this.ball.lastTouchTeam === p.team &&
+      !p.hasBall &&
+      p.role !== 'GK'
+    );
+  }
+
+  private computeInterceptPoint(player: PlayerState): Vec2 {
+    const runSpeed = 5.4 + (player.profile.pace / 100) * 3.2;
+    const onGround = this.ball.pos.y <= this.ball.radius + 0.15 && Math.abs(this.ball.vel.y) < 1.5;
+    const damp = onGround ? 0.55 : 0.22;
+    const maxX = this.pitch.halfLength - 0.5;
+    const maxZ = this.pitch.halfWidth - 0.5;
+
+    let bestX = Math.max(-maxX, Math.min(maxX, this.ball.pos.x));
+    let bestZ = Math.max(-maxZ, Math.min(maxZ, this.ball.pos.z));
+    let bestGap = Math.hypot(bestX - player.pos.x, bestZ - player.pos.z);
+
+    for (let t = 0.06; t <= 1.45; t += 0.08) {
+      const factor = (1 - Math.exp(-damp * t)) / damp;
+      const bx = Math.max(-maxX, Math.min(maxX, this.ball.pos.x + this.ball.vel.x * factor));
+      const bz = Math.max(-maxZ, Math.min(maxZ, this.ball.pos.z + this.ball.vel.z * factor));
+      const d = Math.hypot(bx - player.pos.x, bz - player.pos.z);
+      if (d <= runSpeed * t + 0.5) {
+        return { x: bx, z: bz };
+      }
+      if (d < bestGap) {
+        bestGap = d;
+        bestX = bx;
+        bestZ = bz;
+      }
+    }
+    return { x: bestX, z: bestZ };
   }
 
   private attemptTackle(tackler: PlayerState, dirX: number, dirZ: number, isSlide: boolean, isAssistedPress = false): boolean {
@@ -1169,6 +1263,8 @@ export class MatchEngine {
         }
       }
       // Clean catch
+      this.passReceiverId = null;
+      this.passReceiverTimer = 0;
       this.ballCtrl.attachToPlayer(ball, player, this.players);
       player.gkHoldTimer = 1.45;
       player.action = 'gk_catch';
@@ -1180,16 +1276,22 @@ export class MatchEngine {
       return;
     }
 
-    // Outfield player control check (must be below chest height and not stunned)
+    // Outfield player control check (intended pass receiver traps incoming passes reliably)
     const fromTeammate = ball.lastTouchTeam === player.team;
-    const maxTrapSpeed = fromTeammate ? 27.5 : 24.0;
-    if (ball.pos.y <= 1.28 && player.stunTimer <= 0 && impactSpeed < maxTrapSpeed) {
+    const isIntendedReceiver = fromTeammate && this.passReceiverId === player.id;
+    const maxTrapY = isIntendedReceiver ? 1.55 : 1.28;
+    const maxTrapSpeed = isIntendedReceiver ? 30.5 : fromTeammate ? 27.5 : 24.0;
+    if (ball.pos.y <= maxTrapY && player.stunTimer <= 0 && impactSpeed < maxTrapSpeed) {
+      this.passReceiverId = null;
+      this.passReceiverTimer = 0;
       this.ballCtrl.attachToPlayer(ball, player, this.players);
       if (this.isHumanTeam(player.team) && !this.config.playerLockedId) {
         this.setControlled(player.team === 'home' ? 1 : 2, player);
       }
-    } else if (ball.pos.y > 1.28 && ball.pos.y <= 2.25) {
+    } else if (ball.pos.y > maxTrapY && ball.pos.y <= 2.25) {
       // Airborne header deflection
+      this.passReceiverId = null;
+      this.passReceiverTimer = 0;
       const attackDir = player.team === 'home' ? 1 : -1;
       ball.vel.x = attackDir * (9 + Math.min(7, impactSpeed * 0.35));
       ball.vel.y = 2.6;
@@ -1207,6 +1309,8 @@ export class MatchEngine {
     else this.statsAway.passesAttempted++;
     this.lastPassTeam = passer.team;
     this.lastPassTime = this.simTime;
+    this.passReceiverId = targetPlayerId;
+    this.passReceiverTimer = targetPlayerId ? 2.1 : 0;
     this.rules.captureOffsideSnapshot(passer, this.ball, this.players, this.config.format, false);
 
     // Smoothly pre-switch human controller to intended pass receiver if human team
@@ -1235,6 +1339,8 @@ export class MatchEngine {
     this.lastShotTeam = null;
     this.lastPassTeam = null;
     this.passTargetId = null;
+    this.passReceiverId = null;
+    this.passReceiverTimer = 0;
     this.resetHoldStates();
     this.phase = phase;
     this.restartTeam = team;
@@ -1287,6 +1393,8 @@ export class MatchEngine {
       this.statsAway.shotsOnTarget++;
     }
     this.lastShotTeam = null;
+    this.passReceiverId = null;
+    this.passReceiverTimer = 0;
     this.lastScorerTeam = scoringSide;
     const scorer = this.players.find((p) => p.id === this.ball.lastTouchPlayerId);
     const scorerName = scorer ? (scorer.team === scoringSide ? scorer.profile.name : `${scorer.profile.name} (OG)`) : 'Goal';
@@ -1422,9 +1530,14 @@ export class MatchEngine {
       const cur = this.players.find((p) => p.id === this.p1Id);
       if (cur && !cur.hasBall) {
         const dCur = Math.hypot(cur.pos.x - this.ball.pos.x, cur.pos.z - this.ball.pos.z);
+        const waitingForPass =
+          this.passReceiverId === cur.id &&
+          this.passReceiverTimer > 0 &&
+          this.ball.ownerId === null &&
+          this.ball.lastTouchTeam === 'home';
         if (cur.role === 'GK' && dCur > 8) {
           this.switchToBestDefender(1, 'home', cur.id);
-        } else if (dCur > 22) {
+        } else if (!waitingForPass && dCur > 22) {
           const nearId = this.ai.findClosestChaserId(this.players, 'home', this.ball);
           if (nearId && nearId !== cur.id) {
             const near = this.players.find((p) => p.id === nearId);
@@ -1587,7 +1700,7 @@ export class MatchEngine {
     if (p.hasBall) {
       const attackDir = p.team === 'home' ? 1 : -1;
       const distGoal = Math.hypot(attackDir * this.pitch.halfLength - p.pos.x, p.pos.z);
-      const longAction = distGoal <= this.pitch.length * 0.36 ? 'Shoot' : 'Loft / Cross';
+      const longAction = distGoal <= this.pitch.length * 0.40 ? 'Shoot' : 'Loft / Cross';
       return `OK: Pass · Hold: ${longAction}`;
     }
     if (this.holdStartedDefending[0] && this.lastInputP1.actionDown && !this.holdWonBall[0]) {

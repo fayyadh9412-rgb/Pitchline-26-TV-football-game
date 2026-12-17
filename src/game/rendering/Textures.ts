@@ -30,15 +30,15 @@ export function createPitchTexture(
   const fieldW = W - padX * 2;
   const fieldH = H - padY * 2;
 
-  // Base apron grass
-  ctx.fillStyle = '#255e2c';
+  // Base apron grass (vibrant light stadium green)
+  ctx.fillStyle = '#43a33b';
   ctx.fillRect(0, 0, W, H);
 
   // Alternating vertical mowed stripes
   const stripes = 18;
   const stripeW = fieldW / stripes;
   for (let i = 0; i < stripes; i++) {
-    ctx.fillStyle = i % 2 === 0 ? '#2f7a38' : '#378b40';
+    ctx.fillStyle = i % 2 === 0 ? '#4db844' : '#5ec953';
     ctx.fillRect(padX + i * stripeW, padY, stripeW + 1, fieldH);
   }
 
@@ -46,7 +46,7 @@ export function createPitchTexture(
   const hStripes = 10;
   const hStripeH = fieldH / hStripes;
   for (let j = 0; j < hStripes; j++) {
-    ctx.fillStyle = j % 2 === 0 ? 'rgba(255,255,255,0.025)' : 'rgba(0,0,0,0.025)';
+    ctx.fillStyle = j % 2 === 0 ? 'rgba(255,255,255,0.032)' : 'rgba(0,0,0,0.024)';
     ctx.fillRect(padX, padY + j * hStripeH, fieldW, hStripeH);
   }
 
@@ -61,7 +61,7 @@ export function createPitchTexture(
     const x = rand() * W;
     const y = rand() * H;
     const bright = rand() > 0.5;
-    ctx.fillStyle = bright ? 'rgba(180,235,140,0.055)' : 'rgba(15,45,18,0.06)';
+    ctx.fillStyle = bright ? 'rgba(225,255,185,0.08)' : 'rgba(32,96,30,0.055)';
     ctx.fillRect(x, y, 2, 2);
   }
 
@@ -71,8 +71,8 @@ export function createPitchTexture(
   // Subtle realistic goal-mouth wear
   const drawWear = (cx: number, cy: number, rx: number, ry: number) => {
     const grad = ctx.createRadialGradient(cx, cy, 4, cx, cy, rx);
-    grad.addColorStop(0, 'rgba(128, 108, 66, 0.22)');
-    grad.addColorStop(1, 'rgba(128, 108, 66, 0)');
+    grad.addColorStop(0, 'rgba(148, 128, 82, 0.16)');
+    grad.addColorStop(1, 'rgba(148, 128, 82, 0)');
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(1, ry / rx);
@@ -86,9 +86,9 @@ export function createPitchTexture(
   drawWear(W - padX - 2.2 * mx, H / 2, 4.5 * mx, 5.2 * mz);
 
   // Crisp chalk pitch markings (use ellipses with mx/mz so circles are true in 3D world space)
-  ctx.strokeStyle = 'rgba(246, 250, 248, 0.94)';
-  ctx.fillStyle = 'rgba(246, 250, 248, 0.94)';
-  ctx.lineWidth = Math.max(lowMem ? 2 : 3, 0.14 * Math.min(mx, mz));
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.98)';
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.98)';
+  ctx.lineWidth = Math.max(lowMem ? 3.5 : 5, 0.22 * Math.min(mx, mz));
   ctx.lineCap = 'square';
 
   // Outer boundary
@@ -105,7 +105,7 @@ export function createPitchTexture(
   ctx.stroke();
 
   ctx.beginPath();
-  ctx.ellipse(W / 2, H / 2, Math.max(2.5, 0.28 * mx), Math.max(2.5, 0.28 * mz), 0, 0, Math.PI * 2);
+  ctx.ellipse(W / 2, H / 2, Math.max(3, 0.34 * mx), Math.max(3, 0.34 * mz), 0, 0, Math.PI * 2);
   ctx.fill();
 
   const drawEnd = (isLeft: boolean) => {
@@ -125,7 +125,7 @@ export function createPitchTexture(
     // Penalty spot
     const spotX = gx + dir * pitch.penaltySpotDist * mx;
     ctx.beginPath();
-    ctx.ellipse(spotX, H / 2, Math.max(2, 0.24 * mx), Math.max(2, 0.24 * mz), 0, 0, Math.PI * 2);
+    ctx.ellipse(spotX, H / 2, Math.max(2.6, 0.30 * mx), Math.max(2.6, 0.30 * mz), 0, 0, Math.PI * 2);
     ctx.fill();
 
     // Penalty arc (only outside the box)
@@ -159,7 +159,7 @@ export function createPitchTexture(
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.min(lowMem ? 1 : 8, Math.max(1, maxAniso));
+  tex.anisotropy = Math.min(lowMem ? 2 : 8, Math.max(1, maxAniso));
   tex.needsUpdate = true;
   return tex;
 }

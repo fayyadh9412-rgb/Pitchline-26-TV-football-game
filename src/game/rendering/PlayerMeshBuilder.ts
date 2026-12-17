@@ -120,10 +120,14 @@ export function buildPlayerRig(
     transparent: true,
     depthWrite: false,
     opacity: 0.55,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
   });
   const shadow = new THREE.Mesh(g.shadow, shadowMat);
   shadow.rotation.x = -Math.PI / 2;
-  shadow.position.y = 0.025;
+  shadow.position.y = 0.032;
+  shadow.renderOrder = 3;
   root.add(shadow);
 
   // Body pivot scaled to player's real height (sole stays at y = 0)
